@@ -134,7 +134,7 @@ void main(){
   vec3 twC = mix(twZen, twHor, pow(1.0 - max(h,0.0), 6.0));
   twC += vec3(1.0,0.55,0.25) * pow(max(mu,0.0), 6.0) * 0.5;
   // ночь
-  vec3 nC = mix(vec3(0.004,0.006,0.016), vec3(0.018,0.026,0.06), hz);
+  vec3 nC = mix(vec3(0.008,0.012,0.032), vec3(0.03,0.042,0.09), hz);
   vec3 col = mix(nC, dayC, day);
   col = mix(col, twC, twi * (1.0 - day * 0.55));
   // солнце
@@ -174,8 +174,8 @@ void main(){
   float det = n2(vW.xz*0.9)*0.5 + n2(vW.xz*3.7)*0.3 + n2(vW.xz*11.0)*0.2;
   c *= 0.82 + det*0.36;
   float lit = clamp(sunDir.y*1.6 + 0.08, 0.0, 1.0);
-  vec3 amb = mix(vec3(0.025,0.03,0.05), vec3(0.35,0.38,0.45), clamp(sunDir.y*3.0+0.3,0.0,1.0));
-  c = c * (amb + sunCol * lit);
+  vec3 amb = mix(vec3(0.055,0.065,0.1), vec3(0.42,0.45,0.52), clamp(sunDir.y*3.0+0.3,0.0,1.0));
+  c = c * (amb + sunCol * lit * 1.15);
   c += vec3(0.4,0.42,0.6) * flash * 0.15;
   vec3 v = vW - camPos;
   float dist = length(v);
@@ -204,8 +204,8 @@ void main(){
   if (dens < 0.01) discard;
   float lit = clamp(sunDir.y*1.4 + 0.15, 0.0, 1.0);
   float edge = fbm(p*6.0);
-  vec3 top = mix(vec3(0.05,0.06,0.09), vec3(0.95,0.95,0.97), clamp(sunDir.y*3.0+0.2,0.0,1.0));
-  vec3 c = top * (0.55 + 0.45 * edge) * (0.35 + sunCol * lit * 0.9);
+  vec3 top = mix(vec3(0.13,0.15,0.22), vec3(0.97,0.97,0.99), clamp(sunDir.y*3.0+0.2,0.0,1.0));
+  vec3 c = top * (0.6 + 0.4 * edge) * (0.48 + sunCol * lit * 0.95);
   c = mix(c, c * vec3(1.0,0.75,0.6), shadowSide);
   c += vec3(0.5,0.55,0.8) * flash * 0.5;
   vec3 v = vW - camPos; float dist = length(v); vec3 vd = v/dist;
@@ -384,7 +384,7 @@ export class World3D {
     this.sky.position.copy(this.u.camPos.value);
     this.deck.position.set(ac.x, w.deckAlt, -ac.y);
     this.lightsMat.opacity = clamp(night * 1.2, 0, 1);
-    this.lightsMat.size = 2.2 + 1.6 * (1 - clamp(ac.altFt / 70000, 0, 1));
+    this.lightsMat.size = 2.8 + 2.0 * (1 - clamp(ac.altFt / 70000, 0, 1));
     // солнечный блик
     const sunPos = sd.clone().multiplyScalar(1500).add(this.u.camPos.value);
     this.flare.position.copy(sunPos);

@@ -143,7 +143,7 @@ export class Intel {
     const G = this.G;
     const item = text || this.nextTimelineText(o);
     if (!item) return;
-    if (c.activity.some((a) => a.text === item && G.t - a.t < 120)) return;
+    if (c.activity.some((a) => a.text === item)) return;
     c.activity.push({ t: G.t, clock: G.weather.clock, text: item, s: sensor });
     this.activitySeen++;
     G.bus.emit('activity', { c, text: item, sensor });

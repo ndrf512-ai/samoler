@@ -44,6 +44,29 @@ input, select, textarea { font: inherit; color: var(--w); user-select: text; -we
 .tbtn.icon { width: 36px; }
 .badge { position: absolute; top: -5px; right: -5px; background: var(--a); color: #000; border-radius: 9px; font-size: 10px; padding: 1px 5px; font-weight: 700; }
 
+#crew { position: absolute; left: max(10px, env(safe-area-inset-left)); top: 42px; max-width: min(46vw, 420px); background: rgba(0,0,0,0.45); border-left: 3px solid var(--g); border-radius: 6px; padding: 4px 9px; font-size: 12px; pointer-events: auto !important; cursor: pointer; }
+#crew .cr-name { color: var(--g); font-weight: 700; letter-spacing: 0.03em; }
+#crew .cr-act { color: #dfe; }
+#crew .cr-duty { color: var(--dim); font-size: 11px; }
+#crew .lvl { font-family: var(--mono); font-weight: 700; margin-left: 6px; }
+#toasts { position: absolute; left: max(10px, env(safe-area-inset-left)); top: 108px; display: flex; flex-direction: column; gap: 3px; pointer-events: none !important; max-width: min(46vw, 420px); }
+.toast { font-family: var(--mono); font-size: 11px; color: #9fc; background: rgba(0,0,0,0.4); padding: 2px 7px; border-radius: 4px; animation: subIn 0.2s; transition: opacity 1s; }
+.toast.caution { color: var(--a); } .toast.warning { color: var(--r); }
+.toast .tier { opacity: 0.7; margin-right: 5px; }
+.dec.prop { border-color: var(--c); box-shadow: 0 0 18px rgba(111,214,255,0.12); padding: 8px; }
+.dec.prop h4 { color: var(--c); font-size: 12.5px; }
+.dec.prop p { font-size: 12.5px; }
+.dec.prop .opts { flex-direction: row; }
+.dec.prop .timer { background: var(--c); }
+.syscard { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin-bottom: 6px; cursor: pointer; }
+.syscard.open { border-color: var(--g); background: rgba(92,224,168,0.05); }
+.syscard .sc-h { display: flex; align-items: center; gap: 6px; font-size: 13.5px; }
+.syscard .sc-s { font-size: 11.5px; color: #bcd; margin-top: 3px; }
+.syscard .sc-a { font-size: 11.5px; margin-top: 3px; display: flex; flex-direction: column; gap: 1px; }
+.syscard .sc-p { font-size: 12px; margin-top: 5px; }
+.badge2 { font-family: var(--mono); font-size: 10.5px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+.badge2.auto { color: var(--g); border-color: var(--g2); } .badge2.man { color: var(--a); border-color: var(--a); cursor: pointer; }
+.dmgcv { width: 100%; border: 1px solid var(--line); border-radius: 6px; }
 #subs { position: absolute; left: max(10px, env(safe-area-inset-left)); bottom: 50px; transition: bottom 0.2s; width: min(52vw, 560px); display: flex; flex-direction: column; gap: 4px; pointer-events: none !important; }
 .sub { display: block; text-align: left; background: rgba(0, 0, 0, 0.55); border-left: 3px solid var(--g2); padding: 5px 9px; border-radius: 4px; font-size: 13.5px; line-height: 1.32; animation: subIn 0.25s ease-out; text-shadow: 0 1px 2px #000; }
 .sub .who { font-weight: 700; margin-right: 6px; font-size: 12px; letter-spacing: 0.02em; }
@@ -90,7 +113,7 @@ input, select, textarea { font: inherit; color: var(--w); user-select: text; -we
 .fc-row .val { min-width: 64px; text-align: center; color: var(--g); }
 #stick { position: absolute; left: max(24px, env(safe-area-inset-left)); bottom: 70px; width: 130px; height: 130px; border-radius: 50%; border: 2px solid var(--line); background: rgba(0,0,0,0.25); }
 #stick-knob { position: absolute; left: 45px; top: 45px; width: 40px; height: 40px; border-radius: 50%; background: rgba(92,224,168,0.35); border: 2px solid var(--g); }
-#throttle { position: absolute; right: 150px; bottom: 60px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+#throttle { position: absolute; left: max(170px, calc(env(safe-area-inset-left) + 160px)); bottom: 70px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 #throttle input { writing-mode: vertical-lr; direction: rtl; height: 130px; width: 30px; }
 #throttle .lbl { font-size: 11px; color: var(--dim); }
 

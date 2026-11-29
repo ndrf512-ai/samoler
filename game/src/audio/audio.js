@@ -78,6 +78,10 @@ export class Audio {
     this.oscs.forEach((o, i) => o.frequency.setTargetAtTime((44 + n1 * 14) * (i + 1) * (ac.ap.dash ? 1.25 : 1), t, 0.6));
     this.engLp.frequency.setTargetAtTime(160 + n1 * 120 + (ac.ap.dash ? 300 : 0), t, 0.5);
     this.airGain.gain.setTargetAtTime(0.035 + ac.mach * 0.03 + ac.turb * 0.12, t, 0.4);
+    // вибрация повреждённого двигателя — низкий неровный гул
+    const vib = Math.max(0, ...G.sys.eng.map((e) => (e.run ? e.vib - 0.8 : 0)));
+    this.oscs[0].detune?.setTargetAtTime(vib * 40 * Math.sin(t * 7), t, 0.05);
+    if (vib > 0.2) this.engGain.gain.setTargetAtTime(0.25 * (run / 2) * (0.6 + n1 * 0.5) * (1 + vib * 0.25 * (0.5 + 0.5 * Math.sin(t * 11))), t, 0.08);
     this.airBp.frequency.setTargetAtTime(700 + ac.mach * 500, t, 0.5);
     const lock = G.sensors.rwr.some((r) => r.lock);
     const msl = G.combat.threatToUs().length > 0;

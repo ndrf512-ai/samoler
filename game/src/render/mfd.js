@@ -413,3 +413,162 @@ export function drawUFD(ctx, G, w, h) {
 
 export const PAGES = { PFD: drawPFD, TSD: drawTSD, ESM: drawESM, SENS: drawSENS, SYS: drawSYS, ENG: drawENG, UFD: drawUFD };
 export { F, HOME, pad, norm360, bearing };
+
+// ---------- EICAS: двигатели, топливо, гидравлика, электрика, сигнализация ----------
+export function drawEICAS(ctx, G, w, h) {
+  const sys = G.sys;
+  frame(ctx, w, h, 'EICAS', sys.engines.auto ? 'FADEC AUTO' : 'FADEC MAN');
+  const fs = Math.round(w * 0.04);
+  ctx.textBaseline = 'middle';
+  const bar = (x, y, bw, bh, v, max, warn, label, txt) => {
+    ctx.strokeStyle = C.g2; ctx.strokeRect(x, y, bw, bh);
+    const f = clamp(v / max, 0, 1);
+    ctx.fillStyle = v > warn ? C.r : v > warn * 0.94 ? C.a : C.g;
+    ctx.fillRect(x + 1, y + bh * (1 - f), bw - 2, bh * f);
+    ctx.fillStyle = C.g2; ctx.font = F(fs * 0.8); ctx.textAlign = 'center';
+    ctx.fillText(label, x + bw / 2, y + bh + fs * 0.7);
+    ctx.fillStyle = C.w; ctx.font = F(fs * 0.85);
+    ctx.fillText(txt, x + bw / 2, y - fs * 0.6);
+  };
+  sys.eng.forEach((e, i) => {
+    const x0 = w * (0.05 + i * 0.25);
+    const st = e.fire ? 'FIRE' : e.state === 'START' ? 'START' : !e.run ? 'OFF' : e.autoLimit < 0.99 || e.limit < 0.99 ? 'LIM' : 'RUN';
+    ctx.fillStyle = st === 'FIRE' ? C.r : st === 'RUN' ? C.g : C.a; ctx.font = F(fs); ctx.textAlign = 'center';
+    ctx.fillText(`${i + 1} ${st}`, x0 + w * 0.1, h * 0.14);
+    bar(x0, h * 0.26, w * 0.06, h * 0.38, e.n1, 105, 101, 'N1', Math.round(e.n1));
+    bar(x0 + w * 0.08, h * 0.26, w * 0.06, h * 0.38, e.egt, 950, 870, 'EGT', Math.round(e.egt));
+    ctx.fillStyle = e.vib > 2.2 ? C.r : e.vib > 1.1 ? C.a : C.g2; ctx.font = F(fs * 0.8); ctx.textAlign = 'left';
+    ctx.fillText(`VIB ${e.vib.toFixed(1)}`, x0, h * 0.77);
+    ctx.fillStyle = e.oilP < 25 ? C.r : e.oilP < 40 ? C.a : C.g2;
+    ctx.fillText(`OIL ${Math.round(e.oilP)}`, x0, h * 0.83);
+  });
+  // топливо по бакам
+  const fx = w * 0.56;
+  ctx.textAlign = 'left'; ctx.font = F(fs); ctx.fillStyle = sys.fuel.totalLeak() > 0.02 ? C.r : C.g;
+  ctx.fillText(`FUEL ${(sys.fuel.kg / 1000).toFixed(1)} T`, fx, h * 0.14);
+  const T = sys.fuel.t;
+  const tanks = [['fwd', 0.5, 0.24], ['L', 0.2, 0.42], ['ctr', 0.5, 0.42], ['R', 0.8, 0.42], ['aft', 0.5, 0.6]];
+  for (const [id, u, v] of tanks) {
+    const t = T[id];
+    const x = fx + u * w * 0.36 - w * 0.045, y = h * v - h * 0.06, bw = w * 0.09, bh = h * 0.12;
+    ctx.strokeStyle = t.leak > 0.01 ? C.r : C.g2; ctx.strokeRect(x, y, bw, bh);
+    ctx.fillStyle = t.leak > 0.01 ? C.r : C.c;
+    const f = t.kg / t.cap;
+    ctx.fillRect(x + 1, y + bh * (1 - f), bw - 2, bh * f);
+  }
+  ctx.fillStyle = C.g2; ctx.font = F(fs * 0.8);
+  ctx.fillText(`${sys.fuel.crossfeed ? 'XFEED' : ''} ${(sys.fuel.flow * 3.6).toFixed(1)}T/H`, fx, h * 0.74);
+  // гидравлика и электрика
+  const hy = sys.hyd.c;
+  ctx.fillStyle = hy.A.press < 1500 || hy.B.press < 1500 ? C.a : C.g;
+  ctx.fillText(`HYD ${Math.round(hy.A.press / 100) * 100}/${Math.round(hy.B.press / 100) * 100}${sys.hyd.edp.on ? ' EDP' : ''}`, fx, h * 0.8);
+  ctx.fillStyle = sys.elec.mode === 'NORM' ? C.g : sys.elec.mode === 'SINGLE' ? C.a : C.r;
+  ctx.fillText(`ELEC ${sys.elec.mode}${sys.apuRun ? ' APU' : ''}`, fx, h * 0.86);
+  // сигнализация
+  const caut = sys.cautions().slice(0, 2);
+  ctx.textAlign = 'left'; ctx.font = F(fs * 0.85);
+  caut.forEach((c, i) => { ctx.fillStyle = c.lvl === 'W' ? C.r : c.lvl === 'C' ? C.a : C.c; ctx.fillText(c.text, w * 0.04, h * (0.9 + i * 0.055)); });
+}
+
+// ---------- схема повреждений (вид сверху) ----------
+const SIL = {
+  nose: [[0, 12], [-0.8, 6], [0.8, 6]], cockpit: [[-0.8, 6], [0.8, 6], [0.9, 2.2], [-0.9, 2.2]],
+  sensorBay: [[-0.5, 2.2], [0.5, 2.2], [0.5, 0.6], [-0.5, 0.6]], avionics: [[-0.9, 0.6], [0.9, 0.6], [0.9, -1.8], [-0.9, -1.8]],
+  fuseCtr: [[-1, -1.8], [1, -1.8], [1, -5.2], [-1, -5.2]], fuseAft: [[-0.9, -5.2], [0.9, -5.2], [0.7, -9.5], [-0.7, -9.5]],
+  wingL: [[-1, 0.4], [-14.6, -7.5], [-14.8, -8.5], [-1, -9.2]], wingR: [[1, 0.4], [14.6, -7.5], [14.8, -8.5], [1, -9.2]],
+  engL: [[-2.0, -2.2], [-0.95, -2.2], [-0.95, -8.8], [-2.0, -8.8]], engR: [[0.95, -2.2], [2.0, -2.2], [2.0, -8.8], [0.95, -8.8]],
+  tail: [[-2.6, -8.5], [2.6, -8.5], [2.2, -11.8], [-2.2, -11.8]],
+};
+export function drawDMG(ctx, G, w, h) {
+  const af = G.airframe;
+  const lvl = af.level;
+  frame(ctx, w, h, 'DMG', ['NORMAL', 'DAMAGED', 'SERIOUS', 'CRITICAL', 'EMERGENCY'][lvl]);
+  const k = Math.min(w / 32, h / 27);
+  const cx = w / 2, cy = h * 0.47;
+  const order = ['wingL', 'wingR', 'tail', 'fuseAft', 'fuseCtr', 'engL', 'engR', 'avionics', 'sensorBay', 'cockpit', 'nose'];
+  const blink = Math.floor(Date.now() / 300) % 2;
+  for (const id of order) {
+    const c = af.c[id];
+    const pts = SIL[id];
+    const I = c.integrity;
+    const col = c.fire > 0 && blink ? C.r : I > 0.9 ? '#2f8f6a' : I > 0.55 ? '#c9a040' : I > 0.2 ? '#d0602a' : '#b0302a';
+    ctx.fillStyle = col; ctx.globalAlpha = 0.85;
+    ctx.strokeStyle = '#0c1a16'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => { const px = cx + x * k, py = cy - y * k; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  ctx.font = F(w * 0.042); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = [C.g, C.a, C.a, C.r, C.r][lvl];
+  ctx.fillText(['САМОЛЁТ ИСПРАВЕН', 'ПОВРЕЖДЕНИЯ', 'СЕРЬЁЗНЫЕ ПОВРЕЖДЕНИЯ', 'КРИТИЧЕСКОЕ', 'АВАРИЙНЫЙ РЕЖИМ'][lvl], cx, h * 0.86);
+  ctx.font = F(w * 0.034); ctx.fillStyle = C.g2;
+  const s = G.sys;
+  const auto = (on, n) => `${n}${on ? '' : '·M'}`;
+  ctx.fillText(`${auto(s.engines.auto, 'ENG')} ${auto(s.fuel.auto, 'FUEL')} ${auto(s.elec.auto, 'ELEC')} ${auto(s.hyd.auto, 'HYD')} ${auto(s.cooling.auto, 'COOL')} · FCS ${s.flightLaw.slice(0, 3)}`, cx, h * 0.94);
+}
+
+// ---------- строка задания для задней кабины ----------
+export function drawMSN(ctx, G, w, h) {
+  ctx.fillStyle = '#020504'; ctx.fillRect(0, 0, w, h);
+  const m = G.mission;
+  const done = m.objectives.filter((o) => o.check(G).done).length;
+  const tx = G.intel.pendingTx;
+  ctx.textBaseline = 'middle'; ctx.font = F(h * 0.36);
+  ctx.textAlign = 'left'; ctx.fillStyle = C.g;
+  ctx.fillText(`«${m.code}» ${done}/${m.objectives.length}`, w * 0.02, h * 0.3);
+  ctx.textAlign = 'right'; ctx.fillStyle = tx ? C.a : C.g2;
+  ctx.fillText(tx ? `TX ${tx.method === 'satcom' ? 'SAT' : 'RELAY'} ${Math.round(tx.t)}s` : `UNSENT ${G.intel.unreported().length}`, w * 0.98, h * 0.3);
+  ctx.textAlign = 'left'; ctx.fillStyle = G.sys.emcon >= 2 ? C.c : C.g2;
+  ctx.fillText(`EMCON ${G.sys.emcon} · ESM ${G.sensors.activeTracks().length} · OBJ ${G.intel.contacts.length}`, w * 0.02, h * 0.74);
+  ctx.textAlign = 'right'; ctx.fillStyle = G.sensors.tasks.length ? C.c : C.g2;
+  const t = G.sensors.tasks[0];
+  ctx.fillText(t ? `${t.type.toUpperCase()} ${Math.round(t.t / t.dur * 100)}%` : 'SENS READY', w * 0.98, h * 0.74);
+}
+
+// ---------- экипажи и связь ----------
+export function drawCREW(ctx, G, w, h) {
+  frame(ctx, w, h, 'CREW/COMM', G.sys.ok('comms') ? 'SECURE' : 'DEGR');
+  const fs = w * 0.032;
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  const cp = G.copilot;
+  ctx.font = F(fs); ctx.fillStyle = C.y;
+  ctx.fillText(`${cp.name.toUpperCase()}: ${cp.activity.text}`.slice(0, 40), w * 0.04, h * 0.17);
+  let y = h * 0.3;
+  for (const f of G.allies.flights) {
+    if (f.gone) continue;
+    ctx.fillStyle = f.lost ? C.r : f.pending ? C.a : C.g;
+    ctx.font = F(fs);
+    ctx.fillText(f.call.toUpperCase().padEnd(9), w * 0.04, y);
+    ctx.fillStyle = C.g2; ctx.font = F(fs * 0.85);
+    const d = Math.round(dist(f.x, f.y, G.ac.x, G.ac.y));
+    ctx.fillText(f.lost ? 'LOST' : `${d}KM ${f.dir.type.toUpperCase()}${f.pending ? ' ?' : ''}`, w * 0.4, y);
+    y += h * 0.1;
+    if (y > h * 0.95) break;
+  }
+}
+
+// ---------- панель автопилота на козырьке ----------
+export const AP_BUTTONS = ['AP', 'A/T', 'HDG', 'NAV', 'ALT', 'ORB'];
+export function drawAPP(ctx, G, w, h) {
+  const ap = G.ac.ap;
+  const lim = G.sys.flightLimits();
+  ctx.fillStyle = '#101416'; ctx.fillRect(0, 0, w, h);
+  const bw = w / AP_BUTTONS.length;
+  AP_BUTTONS.forEach((b, i) => {
+    const x = i * bw;
+    const on = b === 'AP' ? ap.mode !== 'MAN' : b === 'A/T' ? ap.at : b === 'HDG' ? ap.mode === 'HDG' : b === 'NAV' ? ap.mode === 'NAV' : b === 'ALT' ? ap.mode !== 'MAN' : ap.mode === 'ORBIT';
+    const avail = b === 'A/T' ? lim.atOk : lim.apOk;
+    ctx.fillStyle = '#1d2326'; ctx.fillRect(x + 3, 3, bw - 6, h - 6);
+    ctx.fillStyle = !avail ? '#5a2a20' : on ? '#7dffb8' : '#3c5a52';
+    ctx.font = F(h * 0.3); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(b, x + bw / 2, h * 0.32);
+    const val = b === 'HDG' ? fmtHdg(ap.mode === 'HDG' ? ap.hdg : G.ac.hdg) : b === 'ALT' ? `${Math.round(ap.alt / 1000)}K` : b === 'A/T' ? `M.${Math.round((ap.dash ? G.ac.maxMach() : ap.mach) * 100)}` : '';
+    ctx.fillStyle = '#b8f0d8'; ctx.font = F(h * 0.24, false);
+    ctx.fillText(val, x + bw / 2, h * 0.72);
+    if (on && avail) { ctx.fillStyle = '#7dffb8'; ctx.fillRect(x + bw * 0.3, h - 8, bw * 0.4, 3); }
+  });
+}
+
+PAGES.EICAS = drawEICAS; PAGES.DMG = drawDMG; PAGES.MSN = drawMSN; PAGES.CREW = drawCREW; PAGES.APP = drawAPP;
+export { dist };

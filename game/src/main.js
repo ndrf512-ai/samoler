@@ -29,6 +29,8 @@ class App {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.settings.quality !== 'low', powerPreference: 'high-performance' });
     this.renderer.autoClear = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.2;
     this.world = new World();
     $('ld-sub').textContent = 'генерация местности…';
     await new Promise((r) => setTimeout(r, 30));
@@ -122,12 +124,12 @@ class App {
       lastTap = now;
       if (this.mode !== 'flight') return;
       const nx = (e.clientX / window.innerWidth) * 2 - 1, ny = -(e.clientY / window.innerHeight) * 2 + 1;
-      const s = this.cockpit.pick(nx, ny);
-      if (!s) return;
-      const map = { PFD: ['fc'], TSD: ['map'], ESM: ['intel', 'signals'], SENS: ['intel', 'images'], SYS: ['sys'], ENG: ['sys'], UFD: ['sys'] }[s.page];
-      if (map[0] === 'fc') document.getElementById('fc-panel').classList.toggle('hidden');
-      else this.hud.openStation(map[0], map[1] ? { tab: map[1] } : undefined);
-      if (s.page === 'TSD') s.range = s.range >= 240 ? 60 : s.range * 2;
+      const hit = this.cockpit.pick(nx, ny);
+      if (!hit) return;
+      if (hit.button) { this.cockpitAction(hit.button); return; }
+      const s = hit.screen;
+      const map = { PFD: ['flight'], APP: ['flight'], TSD: ['map'], ESM: ['intel', 'signals'], SENS: ['intel', 'images'], SYS: ['sys'], ENG: ['sys'], EICAS: ['sys'], DMG: ['sys'], UFD: ['sys'], MSN: ['intel', 'mission'], CREW: ['comms', 'crews'] }[s.page] || ['sys'];
+      this.hud.openStation(map[0], map[1] ? { tab: map[1] } : undefined);
     });
     window.addEventListener('keydown', (e) => {
       if (this.mode !== 'flight' || document.activeElement?.tagName === 'INPUT') return;
@@ -189,6 +191,8 @@ class App {
     G.bus.on('lockWarn', () => this.audio.caution());
     G.bus.on('hit', () => { this.audio.hit(); window.AndroidBridge?.vibrate?.(350); this.hitFlash = 1; });
     G.bus.on('decision', () => this.audio.decision());
+    G.bus.on('master', () => { G.ackWarn = false; G.ackCaut = false; this.audio.caution(); window.AndroidBridge?.vibrate?.(80); });
+    G.bus.on('airframeHit', () => { this.audio.hit(); });
     G.bus.on('esmNew', () => this.audio.search());
   }
 
@@ -249,15 +253,49 @@ class App {
     cp.render();
   }
 
+  // Нажатия на органы управления в кабине
+  cockpitAction(b) {
+    const G = this.G;
+    if (!G) return;
+    const ac = G.ac, ap = ac.ap, sys = G.sys;
+    this.audio.ui();
+    window.AndroidBridge?.vibrate?.(15);
+    switch (b.action) {
+      case 'ap': {
+        const lim = sys.flightLimits();
+        if (b.key !== 'A/T' && !lim.apOk) { G.comms.system('Автопилот недоступен: ' + (lim.law === 'DIRECT' ? 'аварийный закон управления' : 'отказ')); return; }
+        if (b.key === 'AP') { if (ap.mode === 'MAN') { ap.mode = ac.currentWp() ? 'NAV' : 'HDG'; ap.hdg = Math.round(ac.hdg); ap.alt = Math.round(ac.altFt / 100) * 100; } else { ap.mode = 'MAN'; G.copilot.control.flight = 'player'; } }
+        if (b.key === 'A/T') ap.at = !ap.at;
+        if (b.key === 'HDG') { ap.mode = 'HDG'; ap.hdg = Math.round(ac.hdg); }
+        if (b.key === 'NAV') { if (ac.currentWp()) ap.mode = 'NAV'; else G.comms.system('Маршрута нет — задайте точку на карте.'); }
+        if (b.key === 'ALT') { ap.alt = Math.round(ac.altFt / 100) * 100; ap.altLocked = true; if (ap.mode === 'MAN') { ap.mode = 'HDG'; ap.hdg = Math.round(ac.hdg); } }
+        if (b.key === 'ORB') ac.orbitAt(ac.x, ac.y, 20, 1);
+        if (b.key !== 'A/T' && b.key !== 'AP') G.copilot.control.flight = 'player';
+        break;
+      }
+      case 'master': G.ackWarn = true; G.ackCaut = true; this.hud.openStation('sys'); break;
+      case 'fire': {
+        const e = sys.eng[b.i];
+        if (e.fire) { e.fireT = 99; if (!e.bottleUsed && sys.engines.bottles > 0) { e.bottleUsed = true; sys.engines.bottles--; e.extT = 3; G.comms.system(`Пожарная рукоятка ${b.i + 1}: двигатель отсечён, огнетушитель разряжен.`); } }
+        else if (e.run) G.comms.system(`Двигатель ${b.i + 1} не горит. Чтобы выключить — скажите напарнику «выключи ${b.i + 1}-й двигатель».`);
+        break;
+      }
+      case 'emcon': sys.emcon = (sys.emcon + 1) % 3; if (sys.emcon >= 2) { G.sensors.stopSar('радиомолчание'); sys.ecmActive = false; } G.comms.system(`Режим излучения: ${['свободный', 'ограниченный', 'радиомолчание'][sys.emcon]}.`); break;
+      case 'tx': { const r = G.intel.startReport('auto'); if (!r.ok) G.comms.system(`Передача: ${r.why}.`); break; }
+      default: break;
+    }
+  }
+
   envLight(G, qAc) {
     const sd = this.w3d.u.sunDir.value.clone();
     const local = sd.clone().applyQuaternion(qAc.clone().invert());
     const el = sd.y;
     const day = clamp(el * 4 + 0.35, 0, 1);
-    const sunInt = clamp(el * 5 + 0.1, 0, 1) * (local.z < 0.3 ? 1 : 0.4);
+    const sunInt = clamp(el * 5 + 0.1, 0, 1) * (local.y > -0.15 ? 1 : 0.35);
     const sc = this.w3d.u.sunCol.value.clone();
-    const sky = new THREE.Color().setRGB(0.25 + day * 0.4, 0.3 + day * 0.45, 0.45 + day * 0.4).lerp(new THREE.Color(1, 0.6, 0.35), (1 - clamp(Math.abs(el) / 0.25, 0, 1)) * 0.5);
-    return { day, sunInt, sunColor: new THREE.Color(1, clamp(sc.g / Math.max(0.01, sc.r), 0.4, 1), clamp(sc.b / Math.max(0.01, sc.r), 0.2, 1)), sunLocal: local, skyColor: sky, flash: this.w3d.flash || 0 };
+    const sky = new THREE.Color().setRGB(0.3 + day * 0.4, 0.36 + day * 0.44, 0.52 + day * 0.4).lerp(new THREE.Color(1, 0.62, 0.38), (1 - clamp(Math.abs(el) / 0.25, 0, 1)) * 0.5);
+    const moonUp = this.w3d.u.moonDir.value.y > 0.05;
+    return { day, sunInt, moonUp, sunColor: new THREE.Color(1, clamp(sc.g / Math.max(0.01, sc.r), 0.4, 1), clamp(sc.b / Math.max(0.01, sc.r), 0.2, 1)), sunLocal: local, skyColor: sky, flash: this.w3d.flash || 0 };
   }
 }
 

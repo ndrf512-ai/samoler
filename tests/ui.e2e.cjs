@@ -13,7 +13,7 @@ const OUT = process.env.SHOTS || '/tmp/claude-0/shots';
   await page.waitForTimeout(1500);
   await page.screenshot({ path: `${OUT}/01_title.png` });
   await page.click('text=Новая карьера');
-  await page.click('text=Занять кресло пилота');
+  await page.click('text=Занять переднее кресло');
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${OUT}/02_hub.png` });
   await page.click('text=На взлёт');

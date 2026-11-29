@@ -1,5 +1,5 @@
 // Рабочие места: карта, разведка, системы, связь.
-import { drawTSD, drawImage, C } from '../render/mfd.js';
+import { drawTSD, drawImage, drawDMG as PAGES_DMG, C } from '../render/mfd.js';
 import { dist, bearing, fmtHdg, fmtClock, clamp, fmtInt, plural } from '../core/util.js';
 import { KINDS } from '../sim/catalog.js';
 import { SENSOR_NAMES } from '../sim/intel.js';
@@ -329,56 +329,156 @@ export class IntelStation extends Base {
 }
 
 // ---------------- СИСТЕМЫ ----------------
+// Принцип: автоматика делает рутину (АВТО), при проблеме сообщает и предлагает
+// решение (ПОЛУАВТО — карточки), вручную — только действительно важные действия.
+const SUBS = [
+  { id: 'engines', name: 'Двигатели', purpose: 'Тяга, генераторы, гидронасосы. FADEC держит температуру и вибрацию в пределах.' },
+  { id: 'fuel', name: 'Топливо', purpose: '5 баков, подача, кольцевание, центровка. Топливо — ещё и теплоноситель.' },
+  { id: 'electrical', name: 'Электрика', purpose: 'Шины Л/П и жизненно важная ESS. Генераторы, резервный генератор, ВСУ, аккумулятор.' },
+  { id: 'hydraulics', name: 'Гидравлика', purpose: 'Контуры A и B, резервный электронасос. От давления зависят рули.' },
+  { id: 'cooling', name: 'Охлаждение', purpose: 'Два контура, теплоотвод в топливо и поток. Без него перегреваются сенсоры.' },
+  { id: 'flight', name: 'Управление', purpose: 'ЭДСУ (3 канала), демпферы, автопилот и автомат тяги.' },
+  { id: 'nav', name: 'Навигация', purpose: 'Инерциальная, спутниковая и астрокоррекция. Точность засечек зависит от неё.' },
+  { id: 'sens', name: 'Разведкомплекс', purpose: 'РТР, анализатор, перехват, РСА, оптика, тепловизор.' },
+  { id: 'def', name: 'Защита', purpose: 'СПО, предупреждение о ракетах, РЭП, ловушки, малозаметность.' },
+  { id: 'comm', name: 'Связь', purpose: 'Защищённая связь и спутниковый канал.' },
+  { id: 'comp', name: 'Вычислители', purpose: 'Бортовой комплекс, автоанализ разведданных, диагностика.' },
+];
+const STATE_RU = { ok: ['НОРМА', 'var(--g)'], caution: ['ВНИМАНИЕ', 'var(--a)'], warning: ['ОПАСНОСТЬ', 'var(--r)'] };
+
 export class SysStation extends Base {
   mount(tabs, body) {
     this.body = body;
     this.lastHtml = '';
-    tabs.innerHTML = '<span class="mono dim" style="padding:4px 6px">БОРТОВЫЕ СИСТЕМЫ</span>';
+    this.open = this.opt.open || null;
+    tabs.innerHTML = '<span class="mono dim" style="padding:4px 6px">СИСТЕМЫ И ЖИВУЧЕСТЬ</span>';
+    body.innerHTML = '<div class="st-col list" style="width:36%"><canvas class="dmgcv" width="360" height="300"></canvas><div class="dmgtxt"></div></div><div class="st-col detail"></div>';
+    this.cv = body.querySelector('.dmgcv');
+    this.update(1);
+  }
+  summary(id) {
+    const G = this.G, sys = G.sys;
+    const on = (u) => sys.ok(u);
+    switch (id) {
+      case 'engines': return sys.eng.map((e, i) => `${i + 1}: ${e.fire ? 'ПОЖАР' : e.state === 'START' ? 'запуск' : e.run ? `N1 ${Math.round(e.n1)} EGT ${Math.round(e.egt)}${e.limit < 1 || e.autoLimit < 0.99 ? ' огр.' : ''}` : 'выкл'}`).join(' · ') + ` · огнетушители ${sys.engines.bottles}`;
+      case 'fuel': return `${fmtInt(Math.round(sys.fuel.kg))} кг · ${(sys.fuel.flow * 3.6).toFixed(1)} т/ч${sys.fuel.crossfeed ? ' · кольцевание' : ''}${sys.fuel.totalLeak() > 0.02 ? ` · УТЕЧКА ${Math.round(sys.fuel.totalLeak() * 3600)} кг/ч` : ''}`;
+      case 'electrical': return `${({ NORM: 'норма', SINGLE: 'один генератор', APU: 'только ВСУ', BACKUP: 'резервный генератор', EMERG: 'АККУМУЛЯТОР' })[sys.elec.mode]} · ${Math.round(sys.power.demand)}/${Math.round(sys.power.supply)} кВт · ВСУ ${sys.apuRun ? 'работает' : sys.apuStart > 0 ? 'запуск' : 'выкл'} · АКБ ${Math.round(sys.batt * 100)}%${sys.shedCount() ? ` · сброшено ${sys.shedCount()}` : ''}`;
+      case 'hydraulics': { const h = sys.hyd.c; return `A ${Math.round(h.A.press)} psi (${Math.round(h.A.qty)} л) · B ${Math.round(h.B.press)} psi (${Math.round(h.B.qty)} л)${sys.hyd.edp.on ? ' · резервный насос' : ''} · рули ${Math.round(sys.hyd.authority() * 100)}%`; }
+      case 'cooling': { const c = sys.cooling; const w = Math.max(...Object.values(c.bay)); return `${Math.round(c.load)}/${Math.round(c.cap)} кВт · макс. ${Math.round(w * 100)}°усл${c.cross ? ' · контуры соединены' : ''}${c.limitLoad ? ' · нагрузка ограничена' : ''}`; }
+      case 'flight': { const l = sys.flightLimits(); return `закон ${({ NORMAL: 'нормальный', ALTERNATE: 'резервный', DIRECT: 'АВАРИЙНЫЙ' })[l.law]} · каналов ЭДСУ ${sys.fcsCh} · демпферы ${l.sas ? 'вкл' : 'ВЫКЛ'} · АП ${l.apOk ? 'готов' : 'недоступен'} · крен до ${Math.round(l.maxBank)}°, ${l.maxG.toFixed(1)}g`; }
+      case 'nav': return `точность ${Math.round(sys.navQ * 100)}%${sys.gpsJam > 0.5 ? ' · GPS подавлен' : ''} · INS ${on('ins') ? 'ок' : 'отказ'} · астро ${on('astro') ? 'ок' : 'нет'}`;
+      default: {
+        const us = sys.list.filter((u) => u.group === id);
+        return us.map((u) => `${u.short}${!sys.avail(u.id) ? '✕' : !u.powered ? '⌁' : u.mode === 'on' ? '' : '·р'}`).join(' ');
+      }
+    }
+  }
+  actions(id) {
+    const G = this.G, sys = G.sys;
+    const b = (a, label, arg = '', cls = '') => `<button class="chip ${cls}" data-act="${a}" data-arg="${arg}">${label}</button>`;
+    switch (id) {
+      case 'engines': return sys.eng.map((e, i) => (e.run ? b('eng.idle', `${i + 1}: малый газ`, i) + b('eng.normal', `${i + 1}: полная тяга`, i) + b('eng.shutdown', `${i + 1}: выключить`, i, 'danger') : b('eng.relight', `${i + 1}: запуск`, i, 'warn'))).join('');
+      case 'fuel': return b('fuel.crossfeed', sys.fuel.crossfeed ? 'Закрыть кольцевание' : 'Открыть кольцевание');
+      case 'electrical': return b('elec.apu', sys.apuRun ? 'Остановить ВСУ' : 'Запустить ВСУ') + b('elec.backup', 'Выпустить резервный генератор');
+      case 'hydraulics': return b('hyd.edp', sys.hyd.edp.on ? 'Выключить резервный насос' : 'Включить резервный насос') + b('hyd.isolate', 'Изолировать A', 'A') + b('hyd.isolate', 'Изолировать B', 'B');
+      case 'cooling': return b('cool.limit', sys.cooling.limitLoad ? 'Снять ограничение нагрузки' : 'Ограничить нагрузку') + b('cool.cross', sys.cooling.cross ? 'Разделить контуры' : 'Соединить контуры');
+      case 'flight': return b('fcs.sas', sys.sasOn ? 'Выключить демпферы' : 'Включить демпферы');
+      default: return sys.list.filter((u) => u.group === id && ['radar', 'wxr', 'ecm', 'eo', 'lorop', 'flir', 'irs', 'comint', 'elint', 'satcom', 'esm'].includes(u.id)).map((u) => b('unit', `${u.short} ${u.mode === 'on' ? '→ резерв' : '→ вкл'}`, u.id)).join('');
+    }
+  }
+  update(dt) {
+    this.t -= dt; if (this.t > 0) return; this.t = 0.5;
+    const G = this.G, sys = G.sys, af = G.airframe, cp = G.copilot;
+    // схема повреждений
+    const cv = this.cv;
+    PAGES_DMG(cv.getContext('2d'), G, cv.width, cv.height);
+    const dmg = af.summary();
+    const L = af.level;
+    const dt2 = `<div style="font-size:12.5px;line-height:1.45;margin-top:6px">${dmg.length ? dmg.map((c) => `<div><span style="color:${c.integrity > 0.55 ? 'var(--a)' : 'var(--r)'}">${esc(c.name)}</span> — ${Math.round(c.integrity * 100)}%${c.fire ? ' <b style="color:var(--r)">ПОЖАР</b>' : ''}</div>`).join('') : '<div class="dim">Планер цел. Повреждений нет.</div>'}</div>
+      <div class="dim" style="font-size:11.5px;margin-top:8px">АВТО — автоматика справляется сама. Если не справляется — напарник предложит решение (карточка). Вручную — только важные действия ниже.</div>`;
+    const dEl = this.body.querySelector('.dmgtxt');
+    if (dEl.dataset.h !== dt2) { dEl.innerHTML = dt2; dEl.dataset.h = dt2; }
+    // подсистемы
+    const el = this.body.children[1];
+    const autoSub = { engines: sys.engines, fuel: sys.fuel, electrical: sys.elec, hydraulics: sys.hyd, cooling: sys.cooling };
+    const head = `<div class="btns" style="margin-top:0">${['Свободный', 'Ограниченный', 'Радиомолчание'].map((n, i) => `<button class="chip${sys.emcon === i ? ' on' : ''}" data-e="${i}">${n}</button>`).join('')}<button class="chip${sys.ecmActive ? ' on' : ''}" data-ecm="1">РЭП ${sys.ecmActive ? 'вкл' : 'выкл'}</button><button class="chip" data-cm="1">Ловушки (${sys.cm.chaff + sys.cm.flares})</button><button class="chip${G.combat.autoDefense ? ' on' : ''}" data-ad="1">Автооборона</button></div>`;
+    const cards = SUBS.map((sb) => {
+      const st = STATE_RU[sys.areaState(sb.id)];
+      const sub = autoSub[sb.id];
+      const owner = cp.isMine(sb.id) ? `${cp.name}` : 'вы';
+      const isOpen = this.open === sb.id;
+      const alerts = [...sys.alerts.values()].filter((a) => a.area === sb.id);
+      return `<div class="syscard${isOpen ? ' open' : ''}" data-sub="${sb.id}">
+        <div class="sc-h"><b>${sb.name}</b><span class="badge2" style="color:${st[1]};border-color:${st[1]}">${st[0]}</span>${sub ? `<span class="badge2 ${sub.auto ? 'auto' : 'man'}" data-auto="${sb.id}">${sub.auto ? 'АВТО' : 'РУЧН'}</span>` : '<span class="badge2 auto">АВТО</span>'}<span class="dim" style="margin-left:auto;font-size:11px">следит: ${owner}</span></div>
+        <div class="sc-s mono">${esc(this.summary(sb.id))}</div>
+        ${alerts.length ? `<div class="sc-a">${alerts.map((a) => `<span style="color:${a.level === 'warning' ? 'var(--r)' : a.level === 'caution' ? 'var(--a)' : 'var(--c)'}">${esc(a.text)}${a.tier === 'semi' ? ' · решение за вами' : a.tier === 'manual' ? ' · нужно действие' : ' · авто'}</span>`).join('')}</div>` : ''}
+        ${isOpen ? `<div class="sc-p dim">${esc(sb.purpose)}</div><div class="btns">${this.actions(sb.id)}</div>` : ''}
+      </div>`;
+    }).join('');
+    const html = head + cards;
+    // структура (кнопки, режимы, предупреждения) — без быстро меняющихся цифр
+    const struct = html.replace(/<div class="sc-s mono">[\s\S]*?<\/div>/g, '');
+    if (struct === this.lastStruct && this.lastHtml) {
+      for (const sb of SUBS) { const n = el.querySelector(`.syscard[data-sub="${sb.id}"] .sc-s`); if (n) n.textContent = this.summary(sb.id); }
+      return;
+    }
+    this.lastStruct = struct;
+    this.lastHtml = html;
+    el.innerHTML = html;
+    const re = () => { this.t = 0; this.lastHtml = ''; this.lastStruct = ''; this.update(0); this.app.audio.ui(); };
+    el.querySelectorAll('[data-e]').forEach((b) => (b.onclick = () => { sys.emcon = +b.dataset.e; if (sys.emcon >= 2) { G.sensors.stopSar('радиомолчание'); sys.ecmActive = false; } re(); }));
+    el.querySelector('[data-ecm]').onclick = () => { sys.ecmActive = !sys.ecmActive && sys.avail('ecm'); sys.setMode('ecm', sys.ecmActive ? 'on' : 'stby'); re(); };
+    el.querySelector('[data-cm]').onclick = () => { G.combat.dispense('both'); re(); };
+    el.querySelector('[data-ad]').onclick = () => { G.combat.autoDefense = !G.combat.autoDefense; re(); };
+    el.querySelectorAll('.syscard').forEach((c) => (c.onclick = (e) => { if (e.target.closest('button') || e.target.dataset.auto) return; this.open = this.open === c.dataset.sub ? null : c.dataset.sub; re(); }));
+    el.querySelectorAll('[data-auto]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const r = sys.action('auto', b.dataset.auto); G.comms.system(r.msg); re(); }));
+    el.querySelectorAll('[data-act]').forEach((b) => (b.onclick = (e) => {
+      e.stopPropagation();
+      const a = b.dataset.act, arg = b.dataset.arg;
+      if (a === 'unit') { const u = sys.by[arg]; if (u.id === 'radar' && sys.emcon >= 2) G.comms.system('Радиомолчание: РСА запрещена.'); else sys.setMode(u.id, u.mode === 'on' ? 'stby' : 'on'); re(); return; }
+      const r = sys.action(a, arg === '' ? undefined : isNaN(+arg) ? arg : +arg);
+      G.comms.system(r.ok ? r.msg : `Не выполнено: ${r.msg}`);
+      re();
+    }));
+  }
+}
+
+// ---------------- ПОЛЁТ ----------------
+export class FlightStation extends Base {
+  mount(tabs, body) {
+    this.body = body;
+    this.lastHtml = '';
+    tabs.innerHTML = '<span class="mono dim" style="padding:4px 6px">ПОЛЁТ И АВТОПИЛОТ</span>';
     body.innerHTML = '<div class="st-col detail"></div>';
     this.update(1);
   }
   update(dt) {
-    this.t -= dt; if (this.t > 0) return; this.t = 0.5;
-    const G = this.G, sys = G.sys, cp = G.copilot;
-    const el = this.body.firstChild;
-    const groups = {};
-    for (const s of sys.list) (groups[s.group] ||= []).push(s);
-    const cells = Object.entries(groups).map(([g, arr]) => arr.map((s) => {
-      const bad = s.health <= 0.15 || s.fault?.sev === 'fail', warn = !bad && (s.health < 0.55 || s.fault || s.temp > 1);
-      const toggle = ['radar', 'wxr', 'ecm', 'eo', 'lorop', 'flir', 'irs', 'comint', 'elint', 'satcom', 'apu'].includes(s.id);
-      return `<div class="syscell${bad ? ' bad' : warn ? ' warn' : s.shed ? ' shed' : ''}" ${toggle ? `data-s="${s.id}"` : ''}><div class="n"><span>${esc(s.name)}</span><span class="s">${s.short}</span></div><div class="s" style="color:${bad ? C.r : warn ? C.a : s.mode === 'on' ? C.g : C.g2}">${bad ? 'ОТКАЗ' : s.shed ? 'СБРОС НАГРУЗКИ' : s.mode === 'on' ? 'РАБОТА' : s.mode === 'stby' ? 'РЕЗЕРВ' : 'ВЫКЛ'} · ${Math.round(s.health * 100)}%${s.group === 'sens' || s.group === 'comp' ? ` · t ${Math.round(s.temp * 100)}` : ''}${toggle ? ' · ⇄' : ''}</div></div>`;
-    }).join('')).join('');
+    this.t -= dt; if (this.t > 0) return; this.t = 0.3;
+    const G = this.G, ac = G.ac, ap = ac.ap, sys = G.sys, cp = G.copilot;
     const lim = sys.flightLimits();
-    const html = `<h3>${sys.nominal() ? 'SYSTEMS NOMINAL — все системы в норме' : 'Есть замечания'}</h3>
-      <div class="kv"><span class="k">Питание</span><span>${Math.round(sys.power.demand)} / ${Math.round(sys.power.supply)} кВт · ген ${Math.round(sys.power.g1)}/${Math.round(sys.power.g2)} · ВСУ ${sys.apuRun ? 'работает' : sys.apuStart > 0 ? 'запуск' : 'выкл'} · АКБ ${Math.round(sys.batt * 100)}%</span>
-      <span class="k">Охлаждение</span><span>${Math.round(sys.cool.load)} / ${Math.round(sys.cool.cap)} кВт</span>
-      <span class="k">Гидравлика</span><span>A ${Math.round(sys.hyd.A)} · B ${Math.round(sys.hyd.B)} · E ${Math.round(sys.hyd.E)} psi · ЭДСУ каналов ${sys.fcsCh} · крен до ${lim.maxBank}°</span>
-      <span class="k">Топливо</span><span>${fmtInt(Math.round(sys.fuel.kg))} кг · ${(sys.fuel.flow * 3.6).toFixed(1)} т/ч${sys.fuel.leak > 0.05 ? ` · утечка ${Math.round(sys.fuel.leak * 3600)} кг/ч` : ''}</span>
-      <span class="k">Навигация</span><span>точность ${Math.round(sys.navQ * 100)}%${sys.gpsJam > 0.5 ? ' · GPS подавлен' : ''}</span>
-      <span class="k">Ловушки</span><span>диполи ${sys.cm.chaff} · ИК ${sys.cm.flares}</span>
-      <span class="k">Заметность</span><span>ЭПР ×${sys.rcsFactor().toFixed(2)} · ИК ×${sys.irFactor().toFixed(2)}${sys.emissions().length ? ' · излучаем: ' + sys.emissions().map((e) => e.src).join(', ') : ' · не излучаем'}</span></div>
-      <h5>Режим излучения</h5><div class="btns">${['Свободный', 'Ограниченный', 'Радиомолчание'].map((n, i) => `<button class="chip${sys.emcon === i ? ' on' : ''}" data-e="${i}">${n}</button>`).join('')}<button class="chip${sys.ecmActive ? ' on' : ''}" data-ecm="1">РЭП ${sys.ecmActive ? 'вкл' : 'выкл'}</button><button class="chip" data-cm="1">Отстрел ловушек</button></div>
-      <h5>Распределение обязанностей</h5><div class="btns">
-        <button class="chip${cp.control.flight === 'ai' ? ' on' : ''}" data-cf="ai">Пилотирует напарник</button><button class="chip${cp.control.flight === 'player' ? ' on' : ''}" data-cf="player">Пилотирую я</button>
-        <button class="chip${cp.control.sensors === 'ai' ? ' on' : ''}" data-cs="ai">Разведка — напарник</button><button class="chip${cp.control.sensors === 'player' ? ' on' : ''}" data-cs="player">Разведка — я</button>
-        <button class="chip${G.combat.autoDefense ? ' on' : ''}" data-ad="1">Автооборона ${G.combat.autoDefense ? 'вкл' : 'выкл'}</button></div>
-      <h5>Системы (нажмите ⇄ для вкл/резерв)</h5><div class="sysgrid">${cells}</div>`;
+    const el = this.body.firstChild;
+    const m = (k, n) => `<button class="chip${ap.mode === k ? ' on' : ''}" data-m="${k}" ${k !== 'MAN' && !lim.apOk ? 'disabled' : ''}>${n}</button>`;
+    const html = `<h3>${cp.control.flight === 'ai' ? `Пилотирует ${cp.name}` : 'Пилотируете вы'} · ${({ NORMAL: 'нормальный закон', ALTERNATE: 'резервный закон', DIRECT: 'АВАРИЙНЫЙ режим управления' })[lim.law]}</h3>
+      <div class="btns">${m('NAV', 'Маршрут')}${m('HDG', 'Курс')}${m('ORBIT', 'Вираж')}${m('MAN', 'Ручное')}<button class="chip${ap.at ? ' on' : ''}" data-at="1" ${lim.atOk ? '' : 'disabled'}>Автомат тяги</button><button class="chip${ap.dash ? ' on warn' : ''}" data-dash="1">Форсаж</button></div>
+      <div class="kv"><span class="k">Курс</span><span><button class="chip" data-h="-10">−10</button> <b class="mono">${fmtHdg(ap.mode === 'HDG' ? ap.hdg : ac.hdg)}°</b> <button class="chip" data-h="10">+10</button></span>
+      <span class="k">Высота</span><span><button class="chip" data-a="-2000">−2000</button> <b class="mono">${fmtInt(Math.round(ap.alt / 100) * 100)}</b> <button class="chip" data-a="2000">+2000</button> <span class="dim">потолок ${fmtInt(Math.round(ac.ceilingFt() / 100) * 100)}</span></span>
+      <span class="k">Скорость</span><span><button class="chip" data-s="-0.02">−</button> <b class="mono">M${(ap.dash ? ac.maxMach() : ap.mach).toFixed(2)}</b> <button class="chip" data-s="0.02">+</button> <span class="dim">сейчас M${ac.mach.toFixed(2)}</span></span>
+      <span class="k">Управляемость</span><span>рули ${Math.round(lim.ctrl * 100)}% · крен до ${Math.round(lim.maxBank)}° · ${lim.maxG.toFixed(1)}g${Math.abs(lim.rollBias) > 1 ? ` · тянет ${lim.rollBias > 0 ? 'вправо' : 'влево'}` : ''}${lim.sas ? '' : ' · демпферы выкл'}</span></div>
+      <h5>Кто пилотирует</h5><div class="btns"><button class="chip${cp.control.flight === 'ai' ? ' on' : ''}" data-cf="ai">${cp.name}</button><button class="chip${cp.control.flight === 'player' ? ' on' : ''}" data-cf="player">Я</button></div>
+      <h5>Аварийные действия</h5><div class="btns"><button class="chip warn" data-emg="home">Уходим домой</button><button class="chip danger" data-emg="land">Аварийная посадка на ближайшем аэродроме</button></div>
+      <div class="dim" style="font-size:12px">На козырьке передней кабины — та же панель автопилота: кнопки AP, A/T, HDG, NAV, ALT, ORB можно нажимать прямо в кабине.</div>`;
     if (html === this.lastHtml) return;
     this.lastHtml = html;
     el.innerHTML = html;
-    el.querySelectorAll('[data-e]').forEach((b) => (b.onclick = () => { sys.emcon = +b.dataset.e; if (sys.emcon >= 2) { G.sensors.stopSar('радиомолчание'); sys.ecmActive = false; } this.t = 0; this.update(0); }));
-    el.querySelector('[data-ecm]').onclick = () => { sys.ecmActive = !sys.ecmActive && sys.avail('ecm'); sys.setMode('ecm', sys.ecmActive ? 'on' : 'stby'); this.t = 0; this.update(0); };
-    el.querySelector('[data-cm]').onclick = () => { G.combat.dispense('both'); this.t = 0; this.update(0); };
-    el.querySelectorAll('[data-cf]').forEach((b) => (b.onclick = () => { cp.control.flight = b.dataset.cf; if (b.dataset.cf === 'ai' && G.ac.ap.mode === 'MAN') G.ac.ap.mode = G.ac.currentWp() ? 'NAV' : 'HDG'; this.t = 0; this.update(0); }));
-    el.querySelectorAll('[data-cs]').forEach((b) => (b.onclick = () => { cp.control.sensors = b.dataset.cs; this.t = 0; this.update(0); }));
-    el.querySelector('[data-ad]').onclick = () => { G.combat.autoDefense = !G.combat.autoDefense; this.t = 0; this.update(0); };
-    el.querySelectorAll('[data-s]').forEach((b) => (b.onclick = () => {
-      const s = sys.by[b.dataset.s];
-      if (s.id === 'apu') { if (!sys.apuRun && sys.apuStart <= 0) { sys.apuStart = 25; G.comms.system('Запуск ВСУ…'); } else { sys.apuRun = false; s.mode = 'stby'; } }
-      else if (s.id === 'radar') { if (sys.emcon >= 2) G.comms.system('Радиомолчание: РСА запрещена.'); else sys.setMode('radar', s.mode === 'on' ? 'stby' : 'on'); }
-      else sys.setMode(s.id, s.mode === 'on' ? 'stby' : 'on');
-      this.t = 0; this.update(0); this.app.audio.ui();
-    }));
+    const re = () => { this.t = 0; this.lastHtml = ''; this.update(0); this.app.audio.ui(); };
+    el.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { const k = b.dataset.m; if (k === 'ORBIT') ac.orbitAt(ac.x, ac.y, 20, 1); else if (k === 'HDG') { ap.mode = 'HDG'; ap.hdg = Math.round(ac.hdg); } else if (k === 'NAV') ap.mode = ac.currentWp() ? 'NAV' : 'HDG'; else { ap.mode = 'MAN'; } cp.control.flight = 'player'; re(); }));
+    el.querySelector('[data-at]').onclick = () => { ap.at = !ap.at; re(); };
+    el.querySelector('[data-dash]').onclick = () => { ap.dash = !ap.dash; re(); };
+    el.querySelectorAll('[data-h]').forEach((b) => (b.onclick = () => { if (ap.mode !== 'HDG') { ap.mode = 'HDG'; ap.hdg = Math.round(ac.hdg); } ap.hdg = (ap.hdg + +b.dataset.h + 360) % 360; re(); }));
+    el.querySelectorAll('[data-a]').forEach((b) => (b.onclick = () => { ap.alt = clamp(ap.alt + +b.dataset.a, 3000, ac.ceilingFt()); ap.altLocked = true; re(); }));
+    el.querySelectorAll('[data-s]').forEach((b) => (b.onclick = () => { ap.dash = false; ap.mach = clamp(ap.mach + +b.dataset.s, 0.5, 0.92); re(); }));
+    el.querySelectorAll('[data-cf]').forEach((b) => (b.onclick = () => { cp.control.flight = b.dataset.cf; if (b.dataset.cf === 'ai' && ap.mode === 'MAN' && lim.apOk) ap.mode = ac.currentWp() ? 'NAV' : 'HDG'; G.comms.system(b.dataset.cf === 'ai' ? `${cp.name} пилотирует.` : 'Пилотируете вы.'); re(); }));
+    el.querySelectorAll('[data-emg]').forEach((b) => (b.onclick = () => { if (b.dataset.emg === 'land') cp.emergencyLanding(); else cp.prepareEgress(true); re(); }));
   }
 }
 

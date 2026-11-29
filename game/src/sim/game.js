@@ -5,6 +5,7 @@ import { World, borderY, isEnemy, HOME } from '../world/world.js';
 import { Weather, TIME_WINDOWS } from '../world/weather.js';
 import { Aircraft } from './aircraft.js';
 import { Systems } from './systems.js';
+import { Airframe } from './airframe.js';
 import { Sensors } from './sensors.js';
 import { Intel } from './intel.js';
 import { Enemy, enemyPosture, makeObject } from './enemy.js';
@@ -22,7 +23,7 @@ export const SCALES = [1, 2, 4, 8, 16, 32];
 export function createGame(career, mission, plan, hooks = {}) {
   const world = career.world || new World();
   const G = {
-    t: 0, career, mission, plan, world, bus: new Bus(), r: rnd, timers: [], decisions: [],
+    t: 0, career, mission, plan, world, bus: new Bus(), r: rnd, timers: [], decisions: [], proposals: [],
     timeScale: 1, acc: 0, paused: false, over: false, stationTime: 0, airLog: new Set(), airReports: 0,
     hooks, lastMsgAt: 0, conclusion: null, ui: null,
   };
@@ -37,6 +38,7 @@ export function createGame(career, mission, plan, hooks = {}) {
   const hdg = bearing(start.x, start.y, mission.aoi.x, mission.aoi.y);
   G.ac = new Aircraft(G, { x: start.x, y: start.y, altFt: 31000, hdg });
   G.sys = new Systems(G, career.up);
+  G.airframe = new Airframe(G);
   G.sensors = new Sensors(G);
   G.intel = new Intel(G, career.intelMap);
   G.combat = new Combat(G);
@@ -96,6 +98,8 @@ export function createGame(career, mission, plan, hooks = {}) {
 
   G.dispatch = (p) => dispatch(G, p);
   G.decide = (d) => decide(G, d);
+  G.propose = (p) => propose(G, p);
+  G.resolveProposal = (p, yes, auto) => resolveProposal(G, p, yes, auto);
   G.resolveDecision = (d, i) => resolveDecision(G, d, i);
   G.step = (dt) => step(G, dt);
   G.frame = (dtReal) => frame(G, dtReal);
@@ -115,7 +119,9 @@ function targetPoint(m) {
 function introLine(G) {
   const m = G.mission, w = G.weather;
   const time = w.night() > 0.6 ? 'Ночь' : w.sun().el * 57.3 < 8 ? (w.clock > 12 ? 'Закат' : 'Рассвет') : 'День';
-  return `${time}, эшелон тридцать один. Все системы в норме. Задание «${m.code}» — ${m.title.toLowerCase()}. До линии около ${Math.round(dist(G.ac.x, G.ac.y, m.corridorX, borderY(m.corridorX)))} км. ${G.copilot.control.flight === 'ai' ? 'Веду по маршруту, разведка на тебе.' : 'Самолёт твой, разведку беру на себя.'}`;
+  const cp = G.copilot;
+  const who = cp.role === 'operator' ? 'Задняя кабина на связи' : 'Передняя кабина на связи';
+  return `${who}. ${time}, эшелон тридцать один, все системы в норме. Задание «${m.code}» — ${m.title.toLowerCase()}. До линии около ${Math.round(dist(G.ac.x, G.ac.y, m.corridorX, borderY(m.corridorX)))} км. ${cp.role === 'pilot' ? 'Самолёт веду я, разведка на тебе.' : 'Самолёт твой, разведку и связь беру на себя.'}`;
 }
 
 function wireGame(G) {
@@ -127,6 +133,8 @@ function wireGame(G) {
     G.hooks.onMsg?.(m);
   });
   bus.on('missileLaunch', () => drop(1));
+  bus.on('apDisconnect', () => drop(1));
+  bus.on('survLevel', ({ level, prev }) => { if (level > prev && level >= 2) drop(1); });
   bus.on('maws', () => drop(1));
   bus.on('lockWarn', () => drop(1));
   bus.on('allyAsk', () => drop(1));
@@ -139,7 +147,7 @@ function wireGame(G) {
       G.ac.orbitAt(a.x, a.y, r, 1);
       G.crewSay(`Мы в районе задания. Встаю в круг радиусом ${Math.round(r)} км. Работаем.`, 1);
     }
-    if (wp.home) startApproach(G);
+    if (wp.home) startApproach(G, wp.airfield || null);
   });
   bus.on('lost', () => { G.timers.push({ t: G.t + 4, fn: () => G.finish() }); });
   bus.on('activity', () => {});
@@ -148,15 +156,24 @@ function wireGame(G) {
   });
 }
 
-function startApproach(G) {
+function startApproach(G, field = null) {
   const ac = G.ac;
   if (ac.phase !== 'cruise') return;
+  const f = field || G.emergencyField || HOME;
   ac.phase = 'approach';
-  ac.ap.mode = 'HDG'; ac.ap.hdg = bearing(ac.x, ac.y, HOME.x, HOME.y);
-  ac.ap.alt = 3000; ac.ap.mach = 0.45; ac.ap.altLocked = true; ac.ap.dash = false;
-  G.crewSay('Заходим на посадку. «Заря», Сирин на прямой. Шасси выпущено, механизация в посадочном.', 1);
-  G.comms.enqueue({ from: 'Заря-Старт', kind: 'radio', text: 'Сирин, посадку разрешаю. С возвращением.' }, 3);
-  G.timers.push({ t: G.t + 45, fn: () => { ac.phase = 'landed'; ac.altFt = 0; G.crewSay('Касание. Дома.', 1); G.timers.push({ t: G.t + 2, fn: () => G.finish() }); } });
+  ac.gearDown = true;
+  ac.ap.mode = ac.ap.mode === 'MAN' ? 'MAN' : 'HDG'; ac.ap.hdg = bearing(ac.x, ac.y, f.x, f.y);
+  ac.ap.alt = 3000; ac.ap.mach = 0.45; ac.ap.altLocked = true; ac.ap.dash = false; ac.ap.at = true;
+  const emerg = f !== HOME || G.airframe.level >= 3;
+  const hydOk = G.sys.hyd.authority() > 0.4;
+  G.crewSay(emerg ? `Аварийный заход на ${f.name}. Шасси ${hydOk ? 'выпущено' : 'выпускаю аварийно, от аккумулятора'}. Держу плавно.` : 'Заходим на посадку. «Заря», Сирин на прямой. Шасси выпущено, механизация в посадочном.', 1);
+  G.comms.enqueue({ from: `${f === HOME ? 'Заря' : f.name}-Старт`, kind: 'radio', text: emerg ? 'Сирин, полоса ваша. Пожарные и санитарные машины на старте.' : 'Сирин, посадку разрешаю. С возвращением.' }, 3);
+  G.timers.push({ t: G.t + 45, fn: () => {
+    ac.phase = 'landed'; ac.altFt = 0; G.landedAt = f;
+    const hard = emerg && (G.sys.flightLaw === 'DIRECT' || !hydOk);
+    G.crewSay(hard ? 'Касание... жёстко, но сели! Живые. Машина цела.' : f === HOME ? 'Касание. Дома.' : `Касание. Сели на ${f.name}. Машина спасена.`, 1);
+    G.timers.push({ t: G.t + 2, fn: () => G.finish() });
+  } });
 }
 
 function missionEvent(G, e) {
@@ -200,6 +217,24 @@ function decide(G, d) {
   G.crewSay(`${d.title}. ${d.text}`, 2);
   if (G.timeScale > 1) { G.timeScale = 1; G.bus.emit('timeScale', 1); }
 }
+// ---------- предложения напарника (согласиться / отказаться) ----------
+function propose(G, p) {
+  if (G.proposals.some((x) => x.id === p.id) || G.decisions.some((x) => x.id === p.id)) return;
+  p.t0 = G.t;
+  p.left = p.timeout ?? 25;
+  G.proposals.push(p);
+  G.bus.emit('proposal', p);
+  G.crewSay(p.text, 2);
+}
+function resolveProposal(G, p, yes, auto = false) {
+  const i = G.proposals.indexOf(p);
+  if (i < 0) return;
+  G.proposals.splice(i, 1);
+  if (auto) G.crewSay(yes ? 'Ответа нет — делаю, как предложил.' : 'Ответа нет — оставляю как есть.', 1);
+  try { (yes ? p.accept : p.decline)?.(); } catch (e) { console.error(e); }
+  G.bus.emit('proposalDone', { p, accepted: yes, auto });
+}
+
 function resolveDecision(G, d, idx, auto = false) {
   const i = G.decisions.indexOf(d);
   if (i < 0) return;
@@ -208,6 +243,7 @@ function resolveDecision(G, d, idx, auto = false) {
   if (auto) G.crewSay(`Решения нет — выбираю: «${o.label}».`, 2);
   try { o.act?.(); } catch (e) { console.error(e); }
   d.onDone?.();
+  d.auto = auto;
   G.bus.emit('decisionDone', { d, o });
 }
 
@@ -247,6 +283,8 @@ function step(G, dt) {
       for (const x of due) { try { x.fn(); } catch (e) { console.error(e); } }
     }
   }
+  G.airframe.update(dt);
+  for (const p of [...G.proposals]) { p.left -= dt; if (p.left <= 0) resolveProposal(G, p, p.def === 'accept', true); }
   // решения с таймаутом
   for (const d of [...G.decisions]) {
     d.left -= dt;
@@ -262,7 +300,7 @@ function step(G, dt) {
   if (G.egressX == null && G.wasEnemy && !isEnemy(ac.x, ac.y)) G.egressX = ac.x;
   if (isEnemy(ac.x, ac.y)) { G.wasEnemy = true; G.egressX = null; }
   // автозаход на посадку
-  if (ac.phase === 'cruise' && !isEnemy(ac.x, ac.y) && dist(ac.x, ac.y, HOME.x, HOME.y) < 14 && G.t > 120) startApproach(G);
+  if (ac.phase === 'cruise' && !isEnemy(ac.x, ac.y) && dist(ac.x, ac.y, HOME.x, HOME.y) < 14 && G.t > 120) startApproach(G, HOME);
   // кончилось топливо
   if (G.sys.fuel.kg <= 0 && ac.phase === 'cruise' && !G._fuelOut) {
     G._fuelOut = true;
@@ -313,7 +351,7 @@ function frame(G, dtReal) {
   G.comms.update(0);
   G.copilot.update(0, dtReal);
   // ограничение ускорения при угрозах
-  const danger = G.combat.threatToUs().length || G.sensors.rwr.some((r) => r.lock) || G.decisions.length;
+  const danger = G.combat.threatToUs().length || G.sensors.rwr.some((r) => r.lock) || G.decisions.length || G.proposals.length;
   if (danger && G.timeScale > 1) { G.timeScale = 1; G.bus.emit('timeScale', 1); }
   G.acc += dtReal * G.timeScale;
   let n = 0;

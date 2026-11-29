@@ -18,14 +18,17 @@
       <button id="tb-time" class="chip mono" title="Ускорение времени">×1</button>
     </div>
     <div class="tb-center mono" id="tb-flight"></div>
-    <div class="tb-right">
+    <div class="tb-right" id="tb-right">
+      <button class="tbtn" data-station="flight">Полёт</button>
       <button class="tbtn" data-station="map">Карта</button>
       <button class="tbtn" data-station="intel">Разведка</button>
-      <button class="tbtn" data-station="sys">Системы</button>
+      <button class="tbtn" data-station="sys">Системы<span id="sysbadge" class="badge hidden">!</span></button>
       <button class="tbtn" data-station="comms">Связь<span id="unread" class="badge hidden"></span></button>
       <button class="tbtn icon" id="btn-menu" aria-label="Меню">☰</button>
     </div>
   </div>
+  <div id="crew"><div class="cr-name"></div><div class="cr-act"></div><div class="cr-duty"></div></div>
+  <div id="toasts"></div>
   <div id="alert" class="hidden"></div>
   <div id="vignette"></div>
   <div id="subs"></div>

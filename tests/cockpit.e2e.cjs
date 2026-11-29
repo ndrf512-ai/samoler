@@ -1,0 +1,51 @@
+// Осмотр новой кабины: оба кресла, взгляд назад, ночь, повреждения, станции.
+const { chromium } = require('playwright');
+const path = require('path');
+const OUT = process.env.SHOTS || '/tmp/claude-0/shots2';
+require('fs').mkdirSync(OUT, { recursive: true });
+(async () => {
+  const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  const page = await browser.newPage({ viewport: { width: 915, height: 412 }, deviceScaleFactor: 1 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}\n${e.stack}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`[error] ${m.text()}`); });
+  await page.goto('file://' + path.resolve('dist/www/index.html'));
+  await page.waitForSelector('.title-wrap', { timeout: 60000 });
+  await page.waitForTimeout(1200);
+  await page.screenshot({ path: `${OUT}/01_title.png` });
+  const seat = process.env.SEAT || 'pilot';
+  await page.click('text=Новая карьера');
+  await page.click(seat === 'pilot' ? 'text=Занять переднее кресло' : 'text=Занять заднее кресло');
+  await page.click('text=На взлёт');
+  await page.waitForTimeout(3000);
+  const look = async (yaw, pitch, name, wait = 1600) => { await page.evaluate(([y, p]) => { const c = window.__app.cockpit; c.lookAt(y, p); c.yaw = y; c.pitch = p; }, [yaw, pitch]); await page.waitForTimeout(wait); await page.screenshot({ path: `${OUT}/${name}.png` }); };
+  await look(0, seat === 'pilot' ? -0.2 : -0.26, `02_${seat}_fwd`);
+  await look(-1.25, -0.1, `03_${seat}_right_wing`);
+  await look(2.6, -0.05, `04_${seat}_back`);
+  await look(0, -0.65, `05_${seat}_panel`);
+  // ночь
+  await page.evaluate(() => { window.__app.G.weather.clock = 23.3; window.__app.cockpit.envT = 0; });
+  await look(0.3, -0.25, `06_${seat}_night`, 2500);
+  await look(2.5, -0.1, `07_${seat}_night_back`, 1500);
+  // повреждения: попадание в правое крыло и двигатель
+  await page.evaluate(() => { const G = window.__app.G; G.weather.clock = 18.6; window.__app.cockpit.envT = 0; G.airframe.hit([0.6, 0, -0.8], 0.7, 'тест'); G.airframe.hit([0.9, -0.2, -0.3], 0.6, 'тест'); });
+  await page.waitForTimeout(4000);
+  await look(-1.9, -0.05, `08_${seat}_damage_wing`, 1500);
+  await look(0, -0.2, `09_${seat}_damage_fwd`, 2500);
+  await page.click('.tbtn[data-station="sys"]');
+  await page.waitForTimeout(900);
+  await page.screenshot({ path: `${OUT}/10_${seat}_systems.png` });
+  await page.click('.syscard[data-sub="engines"]');
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: `${OUT}/11_${seat}_systems_engines.png` });
+  await page.click('.tbtn[data-station="flight"]');
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: `${OUT}/12_${seat}_flight.png` });
+  await page.click('#st-close');
+  await page.fill('#chat-in', 'Я беру управление, проверь состояние систем.');
+  await page.press('#chat-in', 'Enter');
+  await page.waitForTimeout(9000);
+  await page.screenshot({ path: `${OUT}/13_${seat}_syscheck.png` });
+  console.log('ERRORS:', errors.length ? '\n' + errors.slice(0, 8).join('\n') : 'none');
+  await browser.close();
+})().catch((e) => { console.error(e); process.exit(1); });

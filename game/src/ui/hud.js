@@ -2,7 +2,8 @@
 import { fmtClock, fmtHdg, fmtInt, clamp, dist, pickOne, sectorName, bearing } from '../core/util.js';
 import { isEnemy } from '../world/world.js';
 import { SCALES } from '../sim/game.js';
-import { MapStation, IntelStation, SysStation, CommsStation } from './stations.js';
+import { MapStation, IntelStation, SysStation, CommsStation, FlightStation } from './stations.js';
+import { LEVELS } from '../sim/airframe.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
@@ -59,7 +60,8 @@ export class Hud {
       if (text && this.G) { $('chat-in').value = ''; this.G.comms.send(text, $('chan').value === 'auto' ? null : $('chan').value); }
     };
     // автопилот
-    $('fc-toggle').onclick = () => $('fc-panel').classList.toggle('hidden');
+    $('fc-toggle').onclick = () => this.openStation('flight');
+    $('crew').onclick = () => this.openStation('comms', { tab: 'crews' });
     document.querySelectorAll('[data-ap]').forEach((b) => (b.onclick = () => {
       const ac = this.G.ac, m = b.dataset.ap;
       if (m === 'ORBIT') ac.orbitAt(ac.x, ac.y, 20, 1);
@@ -102,6 +104,27 @@ export class Hud {
     chan.innerHTML = '<option value="auto">Авто</option><option value="copilot">Экипаж</option>' + G.allies.flights.map((f) => `<option value="${f.key}">${f.call}</option>`).join('') + '<option value="all">Всем</option><option value="command">Центр</option>';
     this.closeStation();
     $('fc-panel').classList.add('hidden');
+    // порядок рабочих мест — по креслу: у пилота первым «Полёт», у оператора — «Разведка»
+    const order = G.copilot.role === 'operator' ? ['flight', 'sys', 'map', 'intel', 'comms'] : ['intel', 'map', 'comms', 'sys', 'flight'];
+    const box = $('tb-right');
+    for (const k of order) box.insertBefore(box.querySelector(`[data-station="${k}"]`), $('btn-menu'));
+    $('fc-toggle').textContent = G.copilot.role === 'operator' ? 'Полёт' : 'Самолёт ведёт напарник';
+    $('toasts').innerHTML = '';
+    // всплывающие сообщения — только о том, что напарник не произнёс вслух
+    G.bus.on('autoAction', (ev) => { if (!ev.spoken) this.toast(ev); });
+    G.bus.on('alert', (a) => { if (a.tier === 'semi' || a.tier === 'manual') this.toast({ text: a.text, level: a.level, tier: a.tier }); });
+  }
+
+  toast(ev) {
+    const box = $('toasts');
+    const d = document.createElement('div');
+    d.className = `toast ${ev.level || ''}`;
+    const tier = ev.tier === 'semi' ? 'РЕШЕНИЕ' : ev.tier === 'manual' ? 'ВРУЧНУЮ' : 'АВТО';
+    d.innerHTML = `<span class="tier">${tier} ·</span>${esc(ev.text.length > 90 ? ev.text.slice(0, 88) + '…' : ev.text)}`;
+    box.appendChild(d);
+    while (box.children.length > 2) box.removeChild(box.firstChild);
+    setTimeout(() => { d.style.opacity = '0'; }, 5000);
+    setTimeout(() => d.remove(), 6200);
   }
 
   stop() { this.el.classList.add('hidden'); this.closeStation(); this.G = null; }
@@ -115,7 +138,7 @@ export class Hud {
     const who = m.kind === 'player' ? `Вы → ${m.to}` : m.from;
     div.innerHTML = `<span class="who">${esc(who)}</span>${esc(m.text)}`;
     this.subs.appendChild(div);
-    while (this.subs.children.length > 4) this.subs.removeChild(this.subs.firstChild);
+    while (this.subs.children.length > 3) this.subs.removeChild(this.subs.firstChild);
     const life = clamp(4000 + m.text.length * 55, 5000, 14000);
     setTimeout(() => div.classList.add('fade'), life);
     setTimeout(() => div.remove(), life + 1300);
@@ -136,7 +159,7 @@ export class Hud {
   }
   openStation(name, opt) {
     this.closeStation();
-    const S = { map: MapStation, intel: IntelStation, sys: SysStation, comms: CommsStation }[name];
+    const S = { map: MapStation, intel: IntelStation, sys: SysStation, comms: CommsStation, flight: FlightStation }[name];
     this.station = new S(this.app, this.G, opt);
     this.station.name = name;
     this.stationEl.classList.remove('hidden');
@@ -158,7 +181,20 @@ export class Hud {
   renderDecisions() {
     const G = this.G;
     const box = $('decisions');
-    const live = new Set(G.decisions);
+    const live = new Set([...G.decisions, ...G.proposals]);
+    for (const p of G.proposals.slice(-1)) {
+      let el = this.decEls.get(p);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'dec prop';
+        el.innerHTML = `<h4>${esc(p.from || 'Напарник')} предлагает</h4><p>${esc(p.text)}</p><div class="opts"><button class="chip primary" data-y="1">Да</button><button class="chip" data-y="0">Нет</button></div><div class="timer"></div>`;
+        el.querySelectorAll('button').forEach((b) => (b.onclick = () => { G.resolveProposal(p, b.dataset.y === '1'); this.app.audio.ui(); }));
+        box.prepend(el);
+        this.decEls.set(p, el);
+        this.app.audio.decision();
+      }
+      el.querySelector('.timer').style.width = `${clamp(p.left / (p.timeout || 25), 0, 1) * 100}%`;
+    }
     for (const [d, el] of this.decEls) if (!live.has(d)) { el.remove(); this.decEls.delete(d); }
     for (const d of G.decisions.slice(-2)) {
       let el = this.decEls.get(d);
@@ -176,12 +212,27 @@ export class Hud {
     }
   }
 
+  // ---------- полоса напарника ----------
+  renderCrew() {
+    const G = this.G, cp = G.copilot;
+    const L = G.airframe.level;
+    const seat = cp.seat === 'front' ? 'передняя кабина' : 'задняя кабина';
+    const lvlCol = ['var(--g)', 'var(--a)', 'var(--a)', 'var(--r)', 'var(--r)'][L];
+    const html = `<div class="cr-name">${cp.name.toUpperCase()} · ${seat}<span class="lvl" style="color:${lvlCol}">${LEVELS[L]}</span></div><div class="cr-act">${esc(cp.activity.text)}</div><div class="cr-duty">Самолёт: ${cp.control.flight === 'ai' ? cp.name : 'вы'} · Разведка: ${cp.control.sensors === 'ai' ? cp.name : 'вы'}</div>`;
+    const el = $('crew');
+    if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; el.style.borderLeftColor = lvlCol; }
+    const warn = G.sys.cautions().some((c) => c.lvl === 'W' || c.lvl === 'C');
+    $('sysbadge').classList.toggle('hidden', !warn);
+  }
+
   // ---------- подсказки фраз ----------
   suggestions() {
     const G = this.G, ac = G.ac;
     const out = [];
     const pend = G.allies.flights.find((f) => f.pending && !f.lost);
     if (pend) out.push(`${pend.call}, разрешаю`, `${pend.call}, отставить`);
+    if (G.airframe.level >= 2) out.push('Что с самолётом?', 'Садимся на ближайший аэродром');
+    if (!G.sys.nominal()) out.push('Проверь состояние систем');
     const lock = G.sensors.rwr.some((r) => r.lock), msl = G.combat.threatToUs().length;
     if (msl) out.push('Уклоняйся!', 'Ловушки!');
     if (lock) out.push('Включи РЭП', 'Уходим от него');
@@ -230,6 +281,7 @@ export class Hud {
       document.querySelectorAll('[data-ap]').forEach((b) => b.classList.toggle('on', b.dataset.ap === ac.ap.mode));
       const man = ac.ap.mode === 'MAN';
       $('stick').classList.toggle('hidden', !man);
+      $('fc-toggle').textContent = G.copilot.control.flight === 'ai' ? `Самолёт ведёт ${G.copilot.name}` : 'Полёт';
       $('throttle').classList.toggle('hidden', !man);
       // тревоги
       const msl = G.combat.threatToUs().length, lock = G.sensors.rwr.some((r) => r.lock);
@@ -240,6 +292,7 @@ export class Hud {
       al.classList.toggle('hidden', !txt);
       $('vignette').classList.toggle('red', !!(msl || fire));
       this.renderDecisions();
+      this.renderCrew();
       this.sugT -= 0.25;
       if (this.sugT <= 0) { this.sugT = 2; this.suggestions(); }
     }

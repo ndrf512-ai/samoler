@@ -7,4 +7,6 @@ const run = (args) => {
 run(['tests/nlu.test.mjs']);
 run(['tests/sim.test.mjs', '', '35']);
 for (const t of ['elint', 'ad', 'fleet']) run(['tests/careful.test.mjs', t, '0']);
+// живучесть: серия попаданий не должна мгновенно уничтожать самолёт
+for (const seat of ['operator', 'pilot']) run(['tests/damage.test.mjs', seat]);
 console.log('\nALL TESTS PASSED');

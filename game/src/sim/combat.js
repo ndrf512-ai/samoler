@@ -115,11 +115,11 @@ export class Combat {
     this.flashes.push({ x: m.x, y: m.y, alt: m.altFt, t: 0, big: hit });
     if (hit) {
       this.hitsTaken++;
-      const sev = clamp(0.35 + rnd() * 0.55, 0, 1);
-      const zone = pickOne(['eng_l', 'eng_r', 'center', 'avionics', 'nose', 'tail', 'tail', 'center']);
-      G.bus.emit('hit', { m, sev, zone });
-      G.sys.damageZone(zone, sev);
-      if (sev > 0.85 && rnd() < 0.25) this.catastrophic('прямое попадание');
+      // осколочно-фугасная БЧ: тяжесть зависит от промаха и неконтактного подрыва
+      const sev = clamp(0.25 + rnd() * 0.5 + (m.kind === 'sam' ? 0.08 : 0), 0, 0.95);
+      const dir = G.airframe.bodyDir(m.trail.length > 2 ? m.trail[m.trail.length - 3].x : m.x, m.trail.length > 2 ? m.trail[m.trail.length - 3].y : m.y, m.altFt);
+      const rec = G.airframe.hit(dir, sev, m.kind === 'sam' ? 'ЗУР' : 'ракета В-В');
+      G.bus.emit('hit', { m, sev, zone: rec.main, rec });
     } else G.bus.emit('miss', { m });
   }
 

@@ -91,8 +91,8 @@ export class Comms {
       defaultTo: forcedTo || this.channel,
       lastAlly: this.lastAlly,
       pendingAlly: pend?.key,
-      pendingCopilot: G.decisions.length ? 'copilot' : null,
-      pendingPref: pend && (!G.decisions.length || pend.lastSaid > (G.decisions[G.decisions.length - 1]?.t0 ?? -1)) ? 'ally' : 'copilot',
+      pendingCopilot: G.decisions.length || G.proposals.length ? 'copilot' : null,
+      pendingPref: pend && (!(G.decisions.length || G.proposals.length) || pend.lastSaid > Math.max(G.decisions[G.decisions.length - 1]?.t0 ?? -1, G.proposals[G.proposals.length - 1]?.t0 ?? -1)) ? 'ally' : 'copilot',
     };
     const p = parse(text, ctx);
     const toLabel = p.to[0] === 'copilot' ? (G.copilot?.name || 'экипаж') : p.to[0] === 'all' ? 'всем' : p.to[0] === 'command' ? 'Центр' : (G.allies.get(p.to[0])?.call || p.to[0]);

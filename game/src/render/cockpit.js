@@ -1,354 +1,490 @@
-// Кабина «Сирина»: тёмная, с мягкой подсветкой, живыми дисплеями и напарником.
-// Единицы — метры. Камера кабины — в голове игрока.
+// Тандемная кабина «Сирина».
+// Передняя кабина — пилот: всё для полёта под рукой. Задняя — оператор:
+// разведкомплекс, карта, связь, управление союзниками. Общий фонарь,
+// за остеклением — крылья, двигатели и кили самолёта.
+// Единицы — метры; x вправо, y вверх, −z вперёд. Глаз пилота — (0,0,0).
 import * as THREE from 'three';
-import { PAGES, C } from './mfd.js';
-import { clamp, lerp, DEG } from '../core/util.js';
+import { PAGES, C, AP_BUTTONS } from './mfd.js';
+import { clamp, lerp, DEG, vnoise } from '../core/util.js';
+import { Exterior } from './exterior.js';
+import { CrewMember } from './crew.js';
 
-function labelTexture(w, h, draw) {
+export const EYE = { front: new THREE.Vector3(0, 0, 0), rear: new THREE.Vector3(0, 0.24, 1.25) };
+const HIP = { front: new THREE.Vector3(0, -0.78, 0.06), rear: new THREE.Vector3(0, -0.54, 1.31) };
+
+function canvasTex(w, h, draw) {
   const cv = document.createElement('canvas');
   cv.width = w; cv.height = h;
-  const ctx = cv.getContext('2d');
-  draw(ctx, w, h);
+  draw(cv.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(cv);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
-// Панель с подсвеченными надписями и тумблерами
-function switchPanel(seed, w = 512, h = 256, rows = 4) {
+// панель с подсвеченными надписями: цветная карта + карта свечения
+function legendPanel(seed, w, h, words, rows = 3) {
   let s = seed;
   const R = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
-  const words = ['GEN', 'BUS', 'HYD', 'FUEL', 'XFER', 'PUMP', 'ECS', 'COOL', 'ANTI-ICE', 'NAV', 'TACAN', 'IFF', 'SATCOM', 'UHF', 'VHF', 'DL', 'ESM', 'SAR', 'EO', 'FLIR', 'BAY', 'CMDS', 'ECM', 'LIGHTS', 'FLOOD', 'PANEL', 'EMER', 'APU', 'BATT', 'OXY'];
-  return labelTexture(w, h, (ctx) => {
-    ctx.fillStyle = '#15191c'; ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#22282c'; ctx.lineWidth = 2;
-    for (let i = 0; i < 6; i++) ctx.strokeRect(4 + i * (w / 6), 4, w / 6 - 8, h - 8);
+  const draw = (emissive) => (ctx) => {
+    ctx.fillStyle = emissive ? '#000' : '#3a4045'; ctx.fillRect(0, 0, w, h);
+    if (!emissive) { ctx.strokeStyle = '#2a2f33'; ctx.lineWidth = 3; ctx.strokeRect(2, 2, w - 4, h - 4); }
+    const cols = Math.max(3, Math.floor(w / 90));
     ctx.font = '600 15px monospace'; ctx.textAlign = 'center';
-    const cols = 8;
     for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
       const x = (c + 0.5) * (w / cols), y = (r + 0.5) * (h / rows);
-      ctx.fillStyle = 'rgba(230,240,235,0.65)';
-      ctx.fillText(words[Math.floor(R() * words.length)], x, y - 18);
-      ctx.fillStyle = '#2a3035'; ctx.fillRect(x - 6, y - 8, 12, 22);
-      ctx.fillStyle = '#9aa4a8'; ctx.fillRect(x - 3, y - (R() < 0.5 ? 10 : -6), 6, 10);
-      if (R() < 0.3) { ctx.fillStyle = R() < 0.8 ? 'rgba(92,224,168,0.9)' : 'rgba(255,179,71,0.9)'; ctx.fillRect(x + 10, y - 2, 6, 6); }
+      const word = words[Math.floor(R() * words.length)];
+      if (emissive) { ctx.fillStyle = 'rgba(255,236,200,0.95)'; ctx.fillText(word, x, y - 16); }
+      else { ctx.fillStyle = '#d8dcd6'; ctx.fillText(word, x, y - 16); ctx.fillStyle = '#20252a'; ctx.fillRect(x - 7, y - 6, 14, 22); ctx.fillStyle = '#b8bec2'; ctx.fillRect(x - 3, y - 8, 6, 10); }
+      if (emissive && R() < 0.25) { ctx.fillStyle = R() < 0.8 ? 'rgba(92,224,168,1)' : 'rgba(255,179,71,1)'; ctx.fillRect(x + 11, y - 2, 6, 6); }
     }
-  });
-}
-
-function keypadTexture() {
-  return labelTexture(256, 384, (ctx, w, h) => {
-    ctx.fillStyle = '#121518'; ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#03080a'; ctx.fillRect(16, 16, w - 32, 110);
-    ctx.fillStyle = C.g; ctx.font = '600 16px monospace';
-    ['CDU  NAV', 'WPT TGT  ', 'ROUTE ON', 'EMCON 1'].forEach((t, i) => ctx.fillText(t, 26, 42 + i * 24));
-    const keys = '1234567890ABCDEFGHIJKLMN';
-    ctx.font = '600 18px monospace'; ctx.textAlign = 'center';
-    for (let i = 0; i < 20; i++) {
-      const x = 32 + (i % 5) * 48, y = 160 + Math.floor(i / 5) * 52;
-      ctx.fillStyle = '#23292d'; ctx.fillRect(x - 18, y - 18, 36, 36);
-      ctx.fillStyle = 'rgba(220,240,230,0.75)'; ctx.fillText(keys[i], x, y + 6);
-    }
-  });
+  };
+  s = seed; const map = canvasTex(w, h, draw(false));
+  s = seed; const em = canvasTex(w, h, draw(true));
+  return { map, em };
 }
 
 export class Cockpit {
   constructor(renderer, seat = 'pilot') {
     this.renderer = renderer;
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(70, 1, 0.02, 30);
-    this.seat = seat;
-    this.eye = new THREE.Vector3(seat === 'pilot' ? -0.36 : 0.36, 0.02, 0.05);
-    this.camera.position.copy(this.eye);
-    this.yaw = 0; this.pitch = -0.17; this.yawT = 0; this.pitchT = -0.17;
+    this.camera = new THREE.PerspectiveCamera(70, 1, 0.02, 120);
+    this.seatRole = seat;
+    this.eyeKey = seat === 'pilot' ? 'front' : 'rear';
+    this.eye = EYE[this.eyeKey].clone();
+    this.yaw = 0; this.pitch = -0.2; this.yawT = 0; this.pitchT = -0.2;
+    this.off = new THREE.Vector3(); this.offV = new THREE.Vector3();
     this.screens = [];
+    this.buttons = [];
+    this.legendMats = [];
+    this.tN = Math.random() * 100;
     this.build();
+    this.exterior = new Exterior(this.scene);
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+    this.envScene = new THREE.Scene();
+    this.envMat = new THREE.MeshBasicMaterial({ side: THREE.BackSide, vertexColors: true });
+    const eg = new THREE.SphereGeometry(10, 24, 12);
+    eg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(eg.attributes.position.count * 3), 3));
+    this.envSphere = new THREE.Mesh(eg, this.envMat);
+    this.envScene.add(this.envSphere);
+    this.envT = 0;
   }
 
-  mat(color, rough = 0.85, metal = 0.2) {
-    return new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
+  mat(color, rough = 0.8, metal = 0.2, extra = {}) {
+    return new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal, ...extra });
   }
-
-  box(w, h, d, mat, x, y, z, rx = 0, ry = 0, rz = 0) {
+  box(w, h, d, mat, x, y, z, rx = 0, ry = 0, rz = 0, parent = this.scene) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-    m.position.set(x, y, z);
-    m.rotation.set(rx, ry, rz);
-    this.scene.add(m);
+    m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
+    parent.add(m);
     return m;
+  }
+
+  // дисплей на наклонной панели
+  screen(page, x, y, w, h, panel, cw = 384, ch = null, opts = {}) {
+    ch = ch || Math.round(cw * h / w);
+    const cv = document.createElement('canvas');
+    cv.width = cw; cv.height = ch;
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+    const p = new THREE.Vector3(x, y, 0.032).applyEuler(panel.rot).add(panel.pos);
+    mesh.position.copy(p);
+    mesh.rotation.copy(panel.rot);
+    if (panel.flip) mesh.rotateY(Math.PI);
+    this.scene.add(mesh);
+    const bez = new THREE.Mesh(new THREE.BoxGeometry(w + 0.024, h + 0.024, 0.014), this.bezelMat);
+    bez.position.copy(new THREE.Vector3(x, y, 0.024).applyEuler(panel.rot).add(panel.pos));
+    bez.rotation.copy(panel.rot);
+    this.scene.add(bez);
+    const s = { page, cv, ctx: cv.getContext('2d'), tex, mesh, range: opts.range || 120, cockpit: panel.cockpit, every: opts.every || 8, action: opts.action };
+    mesh.userData.screen = s;
+    this.screens.push(s);
+    return s;
   }
 
   build() {
     const S = this.scene;
-    const dark = this.mat(0x1b1f22, 0.9, 0.15);
-    const darker = this.mat(0x101315, 0.95, 0.1);
-    const frameM = this.mat(0x23272a, 0.7, 0.35);
-    // приборная доска (наклонена к экипажу)
-    const panelTilt = -0.32;
-    const panel = this.box(1.95, 0.5, 0.06, dark, 0, -0.36, -0.74, panelTilt);
-    this.panel = panel;
-    // козырёк
-    this.box(1.98, 0.035, 0.26, darker, 0, -0.1, -0.84);
-    this.box(1.98, 0.06, 0.03, darker, 0, -0.13, -0.71);
-    // светодиодная полоса под козырьком
-    const led = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.006, 0.006), new THREE.MeshBasicMaterial({ color: 0x406f63 }));
-    led.position.set(0, -0.164, -0.72);
-    S.add(led);
-    this.led = led;
-    // центральный пульт
-    this.box(0.3, 0.12, 0.7, dark, 0, -0.6, -0.32);
-    const kp = new THREE.Mesh(new THREE.PlaneGeometry(0.13, 0.19), new THREE.MeshBasicMaterial({ map: keypadTexture(), color: 0x6a7470 }));
-    kp.rotation.x = -Math.PI / 2 + 0.25; kp.position.set(0.05, -0.538, -0.3);
-    S.add(kp);
-    this.keypad = kp;
-    // РУДы
-    for (let i = 0; i < 2; i++) {
-      const lever = this.box(0.018, 0.09, 0.018, frameM, -0.08 + i * 0.04, -0.49, -0.48, -0.35);
-      const knob = this.box(0.035, 0.03, 0.04, this.mat(0x3a3f42, 0.6, 0.4), -0.08 + i * 0.04, -0.445, -0.5, -0.35);
-      (this.levers ||= []).push(lever, knob);
-    }
-    // боковые пульты
+    this.bezelMat = this.mat(0x1c2023, 0.55, 0.4);
+    const panelM = this.mat(0x3b4247, 0.75, 0.25);
+    const consoleM = this.mat(0x343a3f, 0.8, 0.2);
+    const frameM = this.mat(0x2e3337, 0.5, 0.55);
+    const glareM = this.mat(0x15181a, 0.97, 0.02);
+    const tubM = this.mat(0x2a2f33, 0.85, 0.1);
+    this.frameM = frameM;
+
+    // ---------- ванна кабины (борта и пол) ----------
     for (const sx of [-1, 1]) {
-      this.box(0.3, 0.1, 0.9, dark, sx * 0.8, -0.52, -0.2);
-      const sp = new THREE.Mesh(new THREE.PlaneGeometry(0.27, 0.6), new THREE.MeshBasicMaterial({ map: switchPanel(sx > 0 ? 11 : 7), color: 0x5a6462 }));
-      sp.rotation.x = -Math.PI / 2; sp.position.set(sx * 0.8, -0.468, -0.2);
-      S.add(sp);
-      (this.sidePanels ||= []).push(sp);
+      this.box(0.04, 0.55, 2.9, tubM, sx * 0.56, -0.58, 0.55);
+      // боковые пульты
+      this.box(0.16, 0.06, 0.62, consoleM, sx * 0.47, -0.42, -0.25); // передняя кабина
+      this.box(0.16, 0.06, 0.58, consoleM, sx * 0.47, -0.2, 1.0); // задняя кабина
     }
-    // верхний пульт
-    this.box(1.2, 0.04, 0.8, darker, 0, 0.34, -0.2);
-    const ov = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.55), new THREE.MeshBasicMaterial({ map: switchPanel(23, 512, 288, 5), color: 0x4a5452 }));
-    ov.rotation.x = Math.PI / 2; ov.position.set(0, 0.318, -0.18);
-    S.add(ov);
-    this.overhead = ov;
-    // рамы остекления
-    const post = (x0, y0, z0, x1, y1, z1, t = 0.045) => {
-      const a = new THREE.Vector3(x0, y0, z0), b = new THREE.Vector3(x1, y1, z1);
-      const len = a.distanceTo(b);
-      const m = new THREE.Mesh(new THREE.BoxGeometry(t, len, t), frameM);
+    this.box(1.1, 0.04, 3.0, tubM, 0, -1.02, 0.55);
+
+    // ---------- передняя приборная доска ----------
+    const fRot = new THREE.Euler(-0.32, 0, 0);
+    const fPos = new THREE.Vector3(0, -0.36, -0.74);
+    this.fPanel = { rot: fRot, pos: fPos, cockpit: 'front' };
+    const fp = this.box(0.92, 0.46, 0.05, panelM, fPos.x, fPos.y, fPos.z, fRot.x);
+    this.box(0.92, 0.03, 0.2, glareM, 0, -0.118, -0.8);
+    // лицевая планка панели автопилота
+    const apM = new THREE.MeshBasicMaterial({ toneMapped: false });
+    const apCv = document.createElement('canvas'); apCv.width = 480; apCv.height = 72;
+    const apTex = new THREE.CanvasTexture(apCv); apTex.colorSpace = THREE.SRGBColorSpace;
+    apM.map = apTex;
+    const ap = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.063), apM);
+    ap.position.set(0.12, -0.142, -0.684);
+    ap.rotation.x = -0.15;
+    S.add(ap);
+    const apS = { page: 'APP', cv: apCv, ctx: apCv.getContext('2d'), tex: apTex, mesh: ap, cockpit: 'front', every: 4, ap: true };
+    ap.userData.screen = apS;
+    this.screens.push(apS);
+    // лампы ОПАСНО/ВНИМАНИЕ (нажатие — открыть системы)
+    this.master = [];
+    for (const [x, col, act] of [[-0.36, 0xff3322, 'warn'], [-0.29, 0xffaa22, 'caut']]) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.03, 0.02), new THREE.MeshBasicMaterial({ color: 0x220a06, toneMapped: false }));
+      m.position.set(x, -0.135, -0.69);
+      m.userData.on = col;
+      m.userData.button = { action: 'master' };
+      S.add(m);
+      this.master.push(m);
+      this.buttons.push(m);
+    }
+    this.screen('UFD', 0, 0.2, 0.3, 0.06, this.fPanel, 512, 102, { every: 3 });
+    this.screen('PFD', -0.215, 0.015, 0.2, 0.2, this.fPanel, 384, null, { every: 2 });
+    this.screen('TSD', 0.215, 0.015, 0.2, 0.2, this.fPanel, 384, null, { range: 80 });
+    this.screen('EICAS', 0, -0.165, 0.17, 0.12, this.fPanel, 384, 272, { every: 6 });
+    this.screen('DMG', -0.33, -0.17, 0.12, 0.1, this.fPanel, 288, 240, { every: 10 });
+    this.screen('SYS', 0.33, -0.17, 0.12, 0.1, this.fPanel, 288, 240, { every: 10 });
+    // левый пульт: РУДы и пожарные рукоятки
+    this.levers = [];
+    for (let i = 0; i < 2; i++) {
+      const g = new THREE.Group();
+      g.position.set(-0.47 + i * 0.045, -0.39, -0.3);
+      const rod = this.box(0.016, 0.12, 0.016, frameM, 0, 0.06, 0, 0, 0, 0, g);
+      const knob = this.box(0.04, 0.035, 0.05, this.mat(0x4b5256, 0.5, 0.4), 0, 0.125, 0, 0, 0, 0, g);
+      S.add(g);
+      this.levers.push(g);
+    }
+    this.fireHandles = [];
+    for (let i = 0; i < 2; i++) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.014, 0.02), new THREE.MeshStandardMaterial({ color: 0x8a1a12, emissive: 0x000000, roughness: 0.5, toneMapped: true }));
+      m.position.set(-0.47 + i * 0.05, -0.385, -0.5);
+      m.rotation.x = -0.4;
+      m.userData.button = { action: 'fire', i };
+      S.add(m);
+      this.fireHandles.push(m);
+      this.buttons.push(m);
+    }
+    const lp = legendPanel(3, 256, 512, ['ENG 1', 'ENG 2', 'START', 'FUEL', 'XFEED', 'APU', 'GEN', 'BATT', 'IGN'], 5);
+    const lpm = new THREE.MeshStandardMaterial({ map: lp.map, emissiveMap: lp.em, emissive: 0xffffff, emissiveIntensity: 0.3, roughness: 0.8 });
+    this.legendMats.push(lpm);
+    const lpp = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.42), lpm);
+    lpp.rotation.x = -Math.PI / 2; lpp.position.set(-0.47, -0.385, -0.12);
+    S.add(lpp);
+    const rp = legendPanel(9, 256, 512, ['UHF', 'VHF', 'ICS', 'SAT', 'IFF', 'NAV', 'LDG', 'EXT LT', 'ANTI-ICE'], 5);
+    const rpm = new THREE.MeshStandardMaterial({ map: rp.map, emissiveMap: rp.em, emissive: 0xffffff, emissiveIntensity: 0.3, roughness: 0.8 });
+    this.legendMats.push(rpm);
+    const rpp = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.56), rpm);
+    rpp.rotation.x = -Math.PI / 2; rpp.position.set(0.47, -0.385, -0.25);
+    S.add(rpp);
+    // ручка управления
+    this.stick = new THREE.Group();
+    this.stick.position.set(0, -0.66, -0.36);
+    this.box(0.03, 0.26, 0.03, frameM, 0, 0.13, 0, 0, 0, 0, this.stick);
+    this.box(0.05, 0.1, 0.055, this.mat(0x23272a, 0.7, 0.2), 0, 0.29, 0, 0.2, 0, 0, this.stick);
+    this.box(0.012, 0.012, 0.03, this.mat(0xa01010, 0.5, 0.2), 0, 0.345, -0.015, 0, 0, 0, this.stick);
+    S.add(this.stick);
+
+    // ---------- задняя кабина: приборная доска на перегородке ----------
+    const rRot = new THREE.Euler(-0.28, 0, 0);
+    const rPos = new THREE.Vector3(0, -0.3, 0.6);
+    this.rPanel = { rot: rRot, pos: rPos, cockpit: 'rear' };
+    this.box(0.98, 0.56, 0.06, panelM, rPos.x, rPos.y, rPos.z, rRot.x);
+    this.box(1.0, 0.03, 0.18, glareM, 0, -0.0, 0.53, 0.0);
+    this.screen('MSN', 0, 0.235, 0.3, 0.05, this.rPanel, 512, 86, { every: 6 });
+    this.screen('TSD', 0, 0.06, 0.32, 0.26, this.rPanel, 448, 364, { range: 160, every: 6 });
+    this.screen('ESM', -0.33, 0.06, 0.2, 0.2, this.rPanel, 384, null, { every: 6 });
+    this.screen('SENS', 0.33, 0.06, 0.2, 0.2, this.rPanel, 384, null, { every: 10 });
+    this.screen('CREW', 0, -0.17, 0.3, 0.13, this.rPanel, 448, 194, { every: 12 });
+    this.screen('EICAS', -0.33, -0.17, 0.17, 0.12, this.rPanel, 384, 272, { every: 12 });
+    this.screen('DMG', 0.33, -0.17, 0.14, 0.12, this.rPanel, 288, 246, { every: 12 });
+    // задняя сторона перегородки, видимая из передней кабины при оглядывании — та же доска
+    // пульт сенсоров (левая рука) и клавиатура (правая)
+    this.sensorStick = new THREE.Group();
+    this.sensorStick.position.set(-0.45, -0.17, 1.02);
+    this.box(0.04, 0.03, 0.08, consoleM, 0, 0, 0, 0, 0, 0, this.sensorStick);
+    this.box(0.025, 0.08, 0.025, this.mat(0x23272a, 0.7, 0.2), 0, 0.05, 0, 0, 0, 0, this.sensorStick);
+    S.add(this.sensorStick);
+    const kb = legendPanel(5, 384, 256, ['Q', 'W', 'E', 'R', 'T', 'Y', 'ENT', 'CLR', 'TX', 'ESM', 'SAR', 'MAP'], 4);
+    const kbm = new THREE.MeshStandardMaterial({ map: kb.map, emissiveMap: kb.em, emissive: 0xffffff, emissiveIntensity: 0.3, roughness: 0.8 });
+    this.legendMats.push(kbm);
+    const kbp = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.14), kbm);
+    kbp.rotation.x = -Math.PI / 2 + 0.25; kbp.position.set(0.44, -0.163, 0.95);
+    S.add(kbp);
+    // переключатель режима излучения (нажатие — следующий режим) и кнопка передачи данных
+    this.emconKnob = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.02, 16), new THREE.MeshStandardMaterial({ color: 0x2a2f33, roughness: 0.5, emissive: 0x000000 }));
+    this.emconKnob.position.set(0.44, -0.16, 1.15);
+    this.emconKnob.userData.button = { action: 'emcon' };
+    S.add(this.emconKnob); this.buttons.push(this.emconKnob);
+    this.txBtn = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.016, 0.035), new THREE.MeshStandardMaterial({ color: 0x3a3020, roughness: 0.5, emissive: 0x000000 }));
+    this.txBtn.position.set(0.52, -0.16, 1.15);
+    this.txBtn.userData.button = { action: 'tx' };
+    S.add(this.txBtn); this.buttons.push(this.txBtn);
+
+    // ---------- фонарь: дуги, рельсы, переплёт ----------
+    const arch = (z, top, w = 0.58, t = 0.045, mat = frameM) => {
+      const pts = [];
+      for (let i = 0; i <= 12; i++) {
+        const a = -Math.PI / 2 + (i / 12) * Math.PI;
+        pts.push(new THREE.Vector3(Math.sin(a) * w, -0.3 + Math.cos(a) * (top + 0.3), z));
+      }
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const len = a.distanceTo(b);
+        const m = new THREE.Mesh(new THREE.BoxGeometry(t, len + 0.01, t), mat);
+        m.position.copy(a).add(b).multiplyScalar(0.5);
+        m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+        S.add(m);
+      }
+    };
+    arch(-0.98, 0.33, 0.56, 0.032);
+    arch(0.55, 0.5, 0.6, 0.03);
+    arch(2.3, 0.58, 0.6, 0.05);
+    // стойки лобового стекла
+    for (const sx of [-1, 1]) {
+      const a = new THREE.Vector3(sx * 0.5, -0.28, -1.25), b = new THREE.Vector3(sx * 0.44, 0.0, -0.98);
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.05, a.distanceTo(b), 0.05), frameM);
       m.position.copy(a).add(b).multiplyScalar(0.5);
       m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
       S.add(m);
-      return m;
-    };
-    post(0, -0.09, -0.86, 0, 0.33, -0.58, 0.05); // центральная стойка
-    post(-1.0, -0.12, -0.8, -0.62, 0.33, -0.56, 0.06);
-    post(1.0, -0.12, -0.8, 0.62, 0.33, -0.56, 0.06);
-    post(-1.0, -0.12, -0.8, -1.04, -0.12, 0.35, 0.05); // подоконники
-    post(1.0, -0.12, -0.8, 1.04, -0.12, 0.35, 0.05);
-    post(-1.04, -0.12, 0.3, -0.62, 0.33, 0.25, 0.08); // задние стойки
-    post(1.04, -0.12, 0.3, 0.62, 0.33, 0.25, 0.08);
-    post(-0.62, 0.33, -0.56, -0.62, 0.33, 0.25, 0.05);
-    post(0.62, 0.33, -0.56, 0.62, 0.33, 0.25, 0.05);
-    // стенки ниже подоконника
-    for (const sx of [-1, 1]) this.box(0.04, 0.5, 1.2, darker, sx * 1.06, -0.38, -0.2);
-    // отражения в стекле: мягкие пятна от дисплеев
-    const reflTex = labelTexture(512, 256, (ctx, w, h) => {
+      this.box(0.05, 0.04, 3.6, frameM, sx * 0.59, -0.3, 0.55);
+    }
+    this.box(0.05, 0.05, 0.3, frameM, 0, 0.03, -1.1, -0.9); // центральная планка лобового
+    // остекление: лёгкие блики и отражение дисплеев
+    const reflTex = canvasTex(512, 256, (ctx, w, h) => {
       ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
       const blob = (x, y, r, col) => { const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, col); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, w, h); };
-      for (const x of [0.16, 0.32, 0.5, 0.68, 0.84]) blob(x * w, h * 0.8, 46, 'rgba(70,180,140,0.55)');
-      blob(w * 0.5, h * 0.92, 80, 'rgba(255,170,80,0.18)');
+      for (const x of [0.3, 0.5, 0.7]) blob(x * w, h * 0.85, 50, 'rgba(70,180,140,0.55)');
+      blob(w * 0.5, h * 0.95, 90, 'rgba(255,170,80,0.2)');
       ctx.strokeStyle = 'rgba(255,255,255,0.05)';
       for (let i = 0; i < 40; i++) { ctx.beginPath(); const x = Math.random() * w, y = Math.random() * h; ctx.moveTo(x, y); ctx.lineTo(x + Math.random() * 60 - 30, y + Math.random() * 6); ctx.stroke(); }
     });
     this.reflMats = [];
-    for (const sx of [-1, 1]) {
-      const m = new THREE.MeshBasicMaterial({ map: reflTex, transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
-      const g = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.46), m);
-      g.position.set(sx * 0.5, 0.11, -0.72);
-      g.rotation.x = -0.75;
+    const glass = (w, h, pos, rx, ry = 0) => {
+      const m = new THREE.MeshBasicMaterial({ map: reflTex, transparent: true, opacity: 0.1, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const g = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
+      g.position.copy(pos); g.rotation.set(rx, ry, 0);
       S.add(g);
       this.reflMats.push(m);
-    }
-    // дисплеи
-    const scr = (page, x, y, w, h, cw = 384, ch = 384) => {
-      const cv = document.createElement('canvas');
-      cv.width = cw; cv.height = ch;
-      const tex = new THREE.CanvasTexture(cv);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.minFilter = THREE.LinearFilter;
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
-      // ставим на плоскость панели
-      const p = new THREE.Vector3(x, y, 0.034).applyEuler(new THREE.Euler(panelTilt, 0, 0)).add(new THREE.Vector3(0, -0.36, -0.74));
-      mesh.position.copy(p);
-      mesh.rotation.x = panelTilt;
-      S.add(mesh);
-      const bez = new THREE.Mesh(new THREE.BoxGeometry(w + 0.03, h + 0.03, 0.012), this.mat(0x0b0d0e, 0.6, 0.3));
-      bez.position.copy(p).add(new THREE.Vector3(0, 0, -0.008).applyEuler(new THREE.Euler(panelTilt, 0, 0)));
-      bez.rotation.x = panelTilt;
-      S.add(bez);
-      const glow = new THREE.PointLight(0x7fc8b8, 0.03, 0.45, 2);
-      glow.position.copy(p).add(new THREE.Vector3(0, 0, 0.12).applyEuler(new THREE.Euler(panelTilt, 0, 0)));
-      S.add(glow);
-      const s = { page, cv, ctx: cv.getContext('2d'), tex, mesh, glow, range: 120 };
-      mesh.userData.screen = s;
-      this.screens.push(s);
-      return s;
     };
-    const big = 0.205;
-    scr('PFD', -0.62, 0.02, big, big);
-    scr('TSD', -0.38, 0.02, big, big);
-    scr('ENG', -0.12, -0.04, 0.17, 0.17, 320, 320);
-    scr('SYS', 0.12, -0.04, 0.17, 0.17, 320, 320);
-    scr('ESM', 0.38, 0.02, big, big);
-    scr('SENS', 0.62, 0.02, big, big);
-    scr('UFD', 0, 0.17, 0.34, 0.07, 512, 106);
-    // табло предупреждений на козырьке
-    this.master = [];
-    for (const [x, col] of [[-0.5, 0xff3322], [-0.42, 0xffaa22], [0.42, 0xffaa22], [0.5, 0xff3322]]) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.02, 0.02), new THREE.MeshBasicMaterial({ color: 0x220a06 }));
-      m.position.set(x, -0.075, -0.75);
-      m.userData.on = col;
-      S.add(m);
-      this.master.push(m);
-    }
-    // кресло и напарник
-    const other = this.seat === 'pilot' ? 0.36 : -0.36;
-    const seatM = this.mat(0x202427, 0.95, 0.05);
-    this.box(0.5, 0.75, 0.12, seatM, other, -0.15, 0.42);
-    this.box(0.26, 0.2, 0.1, seatM, other, 0.3, 0.42);
-    const suit = this.mat(0x1b1f1a, 1.0, 0.0);
-    const helmetM = this.mat(0x2c302f, 0.5, 0.25);
-    const p = new THREE.Group();
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.3, 6, 12), suit);
-    torso.position.set(0, -0.3, 0.2); torso.scale.set(1, 1, 0.62);
-    p.add(torso);
-    const shoulders = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.1, 0.2), suit);
-    shoulders.position.set(0, -0.12, 0.17);
-    p.add(shoulders);
-    const vest = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.26, 0.06), this.mat(0x15181a, 0.9, 0.1));
-    vest.position.set(0, -0.3, 0.07);
-    p.add(vest);
-    const hose = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.32, 8), this.mat(0x111314, 0.8, 0.1));
-    hose.position.set(0.05, -0.2, -0.02); hose.rotation.set(0.5, 0, 0.3);
-    p.add(hose);
-    const head = new THREE.Group();
-    head.position.set(0, 0.02, 0.1);
-    const helm = new THREE.Mesh(new THREE.SphereGeometry(0.125, 20, 16), helmetM);
-    helm.scale.set(0.94, 1.0, 1.04);
-    head.add(helm);
-    const visorM = new THREE.MeshStandardMaterial({ color: 0x0a0c0e, roughness: 0.12, metalness: 0.9, emissive: new THREE.Color(0x0b2a22), emissiveIntensity: 0.6 });
-    const visor = new THREE.Mesh(new THREE.SphereGeometry(0.128, 20, 12, Math.PI * 1.1, Math.PI * 0.8, Math.PI * 0.32, Math.PI * 0.32), visorM);
-    visor.scale.set(1.02, 1.07, 1.12);
-    head.add(visor);
-    const mask = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.09, 10), this.mat(0x2a2d2e, 0.6, 0.2));
-    mask.rotation.x = Math.PI / 2; mask.position.set(0, -0.06, -0.1);
-    head.add(mask);
-    p.add(head);
-    for (const sx of [-1, 1]) {
-      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.3, 4, 8), suit);
-      arm.position.set(sx * 0.19, -0.36, -0.02); arm.rotation.set(1.25, 0, sx * -0.2);
-      p.add(arm);
-    }
-    p.position.x = other;
-    S.add(p);
-    this.partner = { group: p, head, visorM };
-    // свет
-    this.amb = new THREE.AmbientLight(0xffffff, 0.04);
-    S.add(this.amb);
-    this.hemi = new THREE.HemisphereLight(0x8fb0d8, 0x1a1410, 0.2);
-    S.add(this.hemi);
+    glass(0.95, 0.42, new THREE.Vector3(0, 0.06, -1.08), -0.95);
+    glass(0.95, 0.4, new THREE.Vector3(0, 0.36, 0.3), -1.3);
+
+    // ---------- экипаж ----------
+    const mats = {
+      suit: this.mat(0x3d4636, 0.95, 0), dark: this.mat(0x1a1d1f, 0.9, 0.1), helmet: this.mat(0x5b6164, 0.45, 0.3),
+      visor: new THREE.MeshStandardMaterial({ color: 0x0c0e10, roughness: 0.08, metalness: 0.95, emissive: new THREE.Color(0x0b2a22), emissiveIntensity: 0.4 }),
+      glove: this.mat(0x2a2522, 0.9, 0.05), seat: this.mat(0x2b3034, 0.9, 0.15), rail: this.mat(0x4a5054, 0.6, 0.5),
+      yellow: this.mat(0xc8a020, 0.6, 0.2), strap: this.mat(0x5a5040, 0.9, 0.05), stripe: this.mat(0xb03020, 0.6, 0.1),
+    };
+    this.crew = {
+      front: new CrewMember({ hip: HIP.front, mats, self: this.eyeKey === 'front' }),
+      rear: new CrewMember({ hip: HIP.rear, mats, self: this.eyeKey === 'rear' }),
+    };
+    S.add(this.crew.front.g, this.crew.rear.g);
+
+    // ---------- свет ----------
+    this.amb = new THREE.AmbientLight(0xffffff, 0.25);
+    this.hemi = new THREE.HemisphereLight(0x9fc0e8, 0x2a2420, 0.6);
     this.sun = new THREE.DirectionalLight(0xffe0b0, 0);
-    this.sun.position.set(0, 1, -1);
-    S.add(this.sun);
-    S.add(this.sun.target);
+    this.moon = new THREE.DirectionalLight(0x8090c0, 0);
+    S.add(this.amb, this.hemi, this.sun, this.sun.target, this.moon, this.moon.target);
     this.flood = [];
-    for (const x of [-0.4, 0.4]) {
-      const l = new THREE.PointLight(0xffb070, 0.25, 1.1, 2);
-      l.position.set(x, 0.22, -0.5);
+    for (const p of [[-0.25, 0.12, -0.5], [0.25, 0.12, -0.5], [0, 0.38, 0.95]]) {
+      const l = new THREE.PointLight(0xffc890, 0.4, 1.4, 1.6);
+      l.position.set(...p);
       S.add(l);
       this.flood.push(l);
     }
-    this.panelGlow = new THREE.PointLight(0x9cc8d0, 0.12, 1.2, 2);
-    this.panelGlow.position.set(0, -0.2, -0.45);
-    S.add(this.panelGlow);
-    this.alarm = new THREE.PointLight(0xff2a1a, 0, 1.5, 2);
-    this.alarm.position.set(0, -0.05, -0.6);
+    this.panelGlow = [new THREE.PointLight(0xa8d8e0, 0.15, 1.0, 2)];
+    this.panelGlow[0].position.set(0, -0.2, -0.5);
+    S.add(...this.panelGlow);
+    this.alarm = new THREE.PointLight(0xff2a1a, 0, 1.6, 2);
+    this.alarm.position.set(0, -0.05, -0.55);
     S.add(this.alarm);
     this.raycaster = new THREE.Raycaster();
     this.frameN = 0;
   }
 
   setSeat(seat) {
-    this.seat = seat;
-    this.eye.set(seat === 'pilot' ? -0.36 : 0.36, 0.02, 0.05);
-    this.partner.group.position.x = seat === 'pilot' ? 0.36 : -0.36;
+    this.seatRole = seat;
+    this.eyeKey = seat === 'pilot' ? 'front' : 'rear';
+    this.eye.copy(EYE[this.eyeKey]);
+    for (const k of ['front', 'rear']) {
+      const c = this.crew[k];
+      const self = k === this.eyeKey;
+      c.self = self;
+      c.head.visible = !self; c.torso.visible = !self; c.shoulders.visible = !self; c.vest.visible = !self;
+      c.headrest.visible = !self;
+      c.seatBack.visible = !self;
+      for (const r of c.rails) r.visible = !self;
+    }
+    this.recenter();
   }
 
   look(dx, dy) {
-    this.yawT = clamp(this.yawT - dx * 0.005, -2.4, 2.4);
-    this.pitchT = clamp(this.pitchT - dy * 0.005, -1.0, 0.9);
+    this.yawT = clamp(this.yawT - dx * 0.005, -2.9, 2.9);
+    this.pitchT = clamp(this.pitchT - dy * 0.005, -1.15, 1.0);
   }
-  recenter() { this.yawT = 0; this.pitchT = -0.17; }
+  recenter() { this.yawT = 0; this.pitchT = this.eyeKey === 'rear' ? -0.26 : -0.2; }
   lookAt(yaw, pitch) { this.yawT = yaw; this.pitchT = pitch; }
 
-  // Попадание касания в дисплей
   pick(nx, ny) {
     this.raycaster.setFromCamera({ x: nx, y: ny }, this.camera);
-    const hits = this.raycaster.intersectObjects(this.screens.map((s) => s.mesh));
-    return hits.length ? hits[0].object.userData.screen : null;
+    const objs = [...this.screens.map((s) => s.mesh), ...this.buttons];
+    const hits = this.raycaster.intersectObjects(objs);
+    if (!hits.length) return null;
+    const h = hits[0];
+    if (h.object.userData.button) return { button: h.object.userData.button };
+    const s = h.object.userData.screen;
+    if (s.ap && h.uv) return { button: { action: 'ap', key: AP_BUTTONS[Math.min(AP_BUTTONS.length - 1, Math.floor(h.uv.x * AP_BUTTONS.length))] } };
+    return { screen: s };
   }
 
-  // Ориентация головы (кватернион) в системе самолёта
-  headQuat() {
-    return new THREE.Quaternion().setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ'));
+  headQuat() { return new THREE.Quaternion().setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ')); }
+
+  // Окружение для отражений: градиент неба, земля, солнце
+  updateEnv(env) {
+    const pos = this.envSphere.geometry.attributes.position, col = this.envSphere.geometry.attributes.color;
+    const sky = env.skyColor, sunC = env.sunColor, sl = env.sunLocal;
+    const ground = new THREE.Color(0.12, 0.12, 0.11).multiplyScalar(0.4 + env.day * 0.8);
+    const v = new THREE.Vector3(), c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).normalize();
+      if (v.y > 0) c.copy(sky).multiplyScalar(0.55 + v.y * 0.6 + env.day * 0.3);
+      else c.copy(ground);
+      const sd = Math.max(0, v.dot(sl));
+      c.r += sunC.r * Math.pow(sd, 8) * env.sunInt * 2; c.g += sunC.g * Math.pow(sd, 8) * env.sunInt * 2; c.b += sunC.b * Math.pow(sd, 8) * env.sunInt * 2;
+      col.setXYZ(i, c.r, c.g, c.b);
+    }
+    col.needsUpdate = true;
+    if (this.envRT) this.envRT.dispose();
+    this.envRT = this.pmrem.fromScene(this.envScene, 0.04);
+    this.scene.environment = this.envRT.texture;
   }
 
-  update(G, dt, envLight) {
+  update(G, dt, env) {
+    const ac = G.ac;
     const k = 1 - Math.pow(0.0015, dt);
     this.yaw = lerp(this.yaw, this.yawT, k);
     this.pitch = lerp(this.pitch, this.pitchT, k);
-    // тряска
-    const turb = G.ac.turb + (G.combat.threatToUs().length ? 0.05 : 0);
-    const t = performance.now() / 1000;
-    const shake = turb * 0.012;
-    this.camera.position.set(this.eye.x + Math.sin(t * 13) * shake, this.eye.y + Math.sin(t * 17.3) * shake + Math.sin(t * 0.7) * 0.002, this.eye.z);
+    // ---------- физичная камера: перегрузка, инерция, турбулентность, вибрация ----------
+    this.tN += dt;
+    const t = this.tN;
+    const n = (f, s) => (vnoise(t * f, s) - 0.5) * 2;
+    const turb = ac.turb;
+    const engVib = Math.max(0, Math.max(...G.sys.eng.map((e) => (e.run ? e.vib : 0))) - 0.5);
+    const kick = G.airframe.kick;
+    const target = new THREE.Vector3(
+      -ac.p * 0.0012 + n(1.1, 3) * turb * 0.01 + ac.betaRate * 0.004,
+      -(ac.gloadF - 1) * 0.022 + n(0.9, 5) * turb * 0.012,
+      n(0.7, 9) * turb * 0.004,
+    );
+    // оглядывание назад: голова сдвигается вбок, чтобы заглянуть за кресло
+    const over = clamp((Math.abs(this.yaw) - 1.4) / 1.2, 0, 1);
+    target.x += Math.sign(this.yaw) * over * 0.17;
+    target.y += over * 0.05;
+    target.z -= over * 0.06;
+    // критически демпфированная пружина — без рывков
+    const kSp = 30, dSp = 2 * Math.sqrt(kSp);
+    this.offV.addScaledVector(target.clone().sub(this.off), kSp * dt).addScaledVector(this.offV, -dSp * dt);
+    this.off.addScaledVector(this.offV, dt);
+    const vib = new THREE.Vector3(Math.sin(t * 61) * engVib * 0.0012, Math.sin(t * 73) * engVib * 0.0012 + (ac.throttle > 1.02 ? Math.sin(t * 41) * 0.0007 : 0), 0);
+    const kk = new THREE.Vector3(n(13, 11) * kick * 0.02, n(15, 12) * kick * 0.02, 0);
+    this.camera.position.copy(this.eye).add(this.off).add(vib).add(kk);
     this.camera.quaternion.copy(this.headQuat());
-    this.camera.rotateZ(Math.sin(t * 9.1) * shake * 0.5);
-    // освещение
-    const day = envLight.day, night = 1 - day;
-    this.amb.intensity = 0.03 + day * 0.12;
-    this.hemi.intensity = 0.05 + day * 0.45 + envLight.flash * 2.5;
-    this.hemi.color.copy(envLight.skyColor);
-    this.sun.intensity = envLight.sunInt * 1.6;
-    this.sun.color.copy(envLight.sunColor);
-    this.sun.position.copy(envLight.sunLocal).multiplyScalar(3);
+    this.camera.rotateZ(n(0.6, 21) * turb * 0.004 - ac.p * 0.0004);
+    // ---------- освещение ----------
+    const day = env.day, night = 1 - day;
+    this.amb.intensity = 0.16 + day * 0.22;
+    this.hemi.intensity = 0.35 + day * 0.9 + env.flash * 3;
+    this.hemi.color.copy(env.skyColor);
+    this.sun.intensity = env.sunInt * 1.8;
+    this.sun.color.copy(env.sunColor);
+    this.sun.position.copy(env.sunLocal).multiplyScalar(5);
+    this.moon.intensity = night * 0.35 * (env.moonUp ? 1 : 0.3);
+    this.moon.position.set(0.3, 1, -0.4);
     const flood = G.settings?.flood ?? 0.5;
-    for (const l of this.flood) l.intensity = (0.05 + night * 0.4) * flood * 1.8;
-    this.panelGlow.intensity = 0.05 + night * 0.1;
-    for (const m of this.reflMats) m.opacity = 0.02 + night * 0.16;
-    // тревожные лампы
+    for (const l of this.flood) l.intensity = (0.12 + night * 0.75) * flood * 1.6;
+    for (const m of this.legendMats) m.emissiveIntensity = 0.12 + night * 0.7;
+    for (const p of this.panelGlow) p.intensity = 0.06 + night * 0.14;
+    for (const m of this.reflMats) m.opacity = 0.02 + night * 0.12;
+    this.envT -= dt;
+    if (this.envT <= 0 || !this.scene.environment) { this.envT = 20; this.updateEnv(env); }
+    // ---------- тревога ----------
     const caut = G.sys.cautions();
     const warn = caut.some((c) => c.lvl === 'W') || G.combat.threatToUs().length || G.sensors.rwr.some((r) => r.lock);
     const amber = caut.some((c) => c.lvl === 'C');
-    const blink = Math.floor(t * 2.5) % 2 === 0;
-    this.master.forEach((m) => {
-      const isRed = m.userData.on === 0xff3322;
-      const on = (isRed && warn && blink) || (!isRed && amber);
-      m.material.color.setHex(on ? m.userData.on : 0x1a0805);
-    });
-    this.alarm.intensity = warn && blink ? 0.35 : 0;
-    // напарник: смотрит на свои дисплеи, иногда на игрока
-    const ph = this.partner;
-    const talking = performance.now() - (G.lastCrewAt || 0) < 2500;
-    const dir = this.seat === 'pilot' ? 1 : -1;
-    const targetYaw = talking ? 0.5 * dir : Math.sin(t * 0.13) * 0.25 - 0.1 * dir;
-    ph.head.rotation.y = lerp(ph.head.rotation.y, targetYaw, k * 0.5);
-    ph.head.rotation.x = lerp(ph.head.rotation.x, talking ? 0.05 : 0.25 + Math.sin(t * 0.21) * 0.08, k * 0.5);
-    ph.visorM.emissiveIntensity = 0.3 + night * 0.6;
-    // РУДы
-    if (this.levers) { const th = clamp(G.ac.throttle, 0.3, 1.3); this.levers.forEach((l, i) => { l.rotation.x = -0.75 + th * 0.6; }); }
-    // дисплеи — по очереди, чтобы не перегружать мобильный GPU
+    const blink = Math.floor(performance.now() / 400) % 2 === 0;
+    this.master[0].material.color.setHex(warn && blink && !G.ackWarn ? 0xff3322 : 0x220a06);
+    this.master[1].material.color.setHex(amber && !G.ackCaut ? 0xffaa22 : 0x1a1005);
+    this.alarm.intensity = warn && blink && !G.ackWarn ? 0.45 : 0;
+    G.sys.eng.forEach((e, i) => this.fireHandles[i].material.emissive.setHex(e.fire ? (blink ? 0xff2010 : 0x601008) : 0x000000));
+    this.emconKnob.rotation.y = G.sys.emcon * 0.9;
+    this.emconKnob.material.emissive.setHex([0x103020, 0x302808, 0x081830][G.sys.emcon]);
+    this.txBtn.material.emissive.setHex(G.intel.pendingTx ? (blink ? 0xffa020 : 0x402008) : G.intel.unreported().length ? 0x201808 : 0);
+    // ---------- органы управления ----------
+    const th = clamp(ac.throttle, 0.3, 1.3);
+    this.levers.forEach((l, i) => { l.rotation.x = -0.55 + th * 0.55 + (G.sys.eng[i].limit < 1 ? -0.1 : 0); });
+    this.stick.rotation.z = -ac.stick.x * 0.22;
+    this.stick.rotation.x = ac.stick.y * 0.18;
+    this.sensorStick.rotation.z = Math.sin(t * 0.7) * 0.06 * (G.sensors.tasks.length ? 1 : 0.2);
+    // ---------- экипаж ----------
+    const cp = G.copilot;
+    const pilotIsAI = cp.role === 'pilot';
+    const stickTip = new THREE.Vector3(0, -0.66, -0.36).add(new THREE.Vector3(-ac.stick.x * 0.06, 0.29, ac.stick.y * 0.05));
+    const thrTip = new THREE.Vector3(-0.45, -0.25 + Math.sin(-0.55 + th * 0.55) * 0.12, -0.3 - Math.sin(-0.55 + th * 0.55) * 0.1);
+    this.crew.front.setHands(thrTip, stickTip);
+    const kbHand = new THREE.Vector3(0.42 + Math.sin(t * 3.1) * 0.02 * (cp.activity.hands === 'keyboard' ? 1 : 0), -0.12, 0.95);
+    const sensHand = new THREE.Vector3(-0.45, -0.09, 1.02);
+    this.crew.rear.setHands(sensHand, kbHand);
+    const look = this.partnerLook(G, cp);
+    this.crew.front.update(dt, pilotIsAI ? look : { yaw: 0, pitch: 0 });
+    this.crew.rear.update(dt, !pilotIsAI ? look : { yaw: 0, pitch: 0 });
+    // ---------- внешний вид самолёта ----------
+    this.exterior.update(G, dt, env);
+    // ---------- дисплеи — по очереди, чтобы не перегружать мобильный GPU ----------
     this.frameN++;
     const brightness = G.settings?.mfd ?? 1;
     for (let i = 0; i < this.screens.length; i++) {
       const s = this.screens[i];
-      const every = s.page === 'PFD' || s.page === 'UFD' ? 3 : 9;
+      const near = s.cockpit === this.eyeKey;
+      const every = near ? s.every : s.every * 3;
       if ((this.frameN + i) % every !== 0) continue;
       try { PAGES[s.page](s.ctx, G, s.cv.width, s.cv.height, s.range); } catch (e) { /* страница не готова */ }
       s.tex.needsUpdate = true;
-      s.mesh.material.color.setScalar(clamp(brightness * (0.75 + day * 0.4), 0.3, 1.4));
-      s.glow.intensity = 0.02 + night * 0.04;
+      s.mesh.material.color.setScalar(clamp(brightness * (0.85 + day * 0.35), 0.4, 1.5));
     }
+  }
+
+  // Куда смотрит напарник — определяется его текущей работой
+  partnerLook(G, cp) {
+    const a = cp.activity;
+    const t = performance.now() / 1000;
+    const talking = performance.now() - (G.lastCrewAt || 0) < 2500;
+    let yaw = 0, pitch = 0.32;
+    if (a.look === 'out') { yaw = Math.sin(t * 0.15) * 0.25; pitch = -0.05; }
+    else if (a.look === 'out-left') { yaw = 0.9; pitch = -0.05; }
+    else if (a.look === 'out-right') { yaw = -0.9; pitch = -0.05; }
+    else if (a.look && a.look.startsWith('threat:')) {
+      const brg = +a.look.slice(7);
+      let rel = ((brg - G.ac.hdg + 540) % 360) - 180;
+      yaw = clamp(-rel * DEG, -1.6, 1.6); pitch = -0.05;
+    } else { yaw = Math.sin(t * 0.2) * 0.15; pitch = 0.38; }
+    if (talking) { yaw += cp.role === 'pilot' ? 0.35 : 0; pitch -= 0.08; }
+    return { yaw, pitch };
   }
 
   render() { this.renderer.render(this.scene, this.camera); }

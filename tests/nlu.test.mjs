@@ -33,6 +33,13 @@ const cases = [
   ['барражируй у базы', 'copilot', ['orbit']],
   ['цель 3 это макет', 'copilot', ['mark_decoy']],
   ['режим радиомолчания', 'copilot', ['emcon2']],
+  ['Держи полёт стабильным, я занимаюсь разведкой.', 'copilot', ['fly_delegate', 'player_sensors']],
+  ['Я беру управление, проверь состояние систем.', 'copilot', ['player_fly', 'sys_check']],
+  ['выключи второй двигатель', 'copilot', ['eng_shutdown']],
+  ['запусти ВСУ', 'copilot', ['apu']],
+  ['ограничь нагрузку на охлаждение', 'copilot', ['cool_limit']],
+  ['садимся на ближайший аэродром', 'copilot', ['emerg_land']],
+  ['что с самолётом?', 'copilot', ['dmg_report']],
 ];
 let fail = 0;
 for (const [txt, to, intents, brg] of cases) {

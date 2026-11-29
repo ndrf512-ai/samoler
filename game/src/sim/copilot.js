@@ -1,9 +1,29 @@
-// Напарник с мощным ИИ: рутина, процедуры, анализ угроз, предложения,
-// разговор, экстренные действия. Понимает контекст приказов.
-import { clamp, dist, bearing, angDiff, norm360, fromBearing, rnd, pickOne, sectorName, plural, fmtHdg, fmtDur, clockPos } from '../core/util.js';
+// Напарник — полноценный второй член экипажа с собственной зоной ответственности.
+//
+// Он не ждёт команд: сам следит за самолётом (мониторы трендов), сам выполняет
+// свою часть работы (пилотирование или разведка — в зависимости от кресла),
+// сообщает о проблемах заранее, предлагает решения (игрок соглашается или нет),
+// берёт на себя процедуры в аварийных ситуациях и разговаривает в спокойном полёте.
+import { clamp, dist, bearing, angDiff, norm360, fromBearing, rnd, pickOne, sectorName, plural, fmtHdg, fmtDur, clockPos, fmtInt } from '../core/util.js';
 import { borderY, isEnemy, HOME } from '../world/world.js';
 import { KINDS } from './catalog.js';
 import { TYPE_NAMES } from './missions.js';
+import { AREAS } from './systems.js';
+import { LEVELS } from './airframe.js';
+import { makeMonitors, reconGeometry } from './crew/monitors.js';
+import { execIntent, resolveContact } from './crew/commands.js';
+
+export const ALTERNATES = [
+  { name: 'Заря-Северный', x: 100, y: 62 },
+  { name: 'Берёзов-2', x: 252, y: 72 },
+  { name: 'Каменск', x: 418, y: 58 },
+  { name: 'Светлогорск', x: 556, y: 88 },
+];
+
+const DUTIES = {
+  pilot: ['flight', 'engines', 'fuel', 'electrical', 'hydraulics', 'def', 'airframe'],
+  operator: ['sens', 'nav', 'comm', 'comp', 'cooling', 'allies'],
+};
 
 export class Copilot {
   constructor(G, playerRole) {
@@ -11,48 +31,83 @@ export class Copilot {
     this.name = 'Ветров';
     this.playerRole = playerRole;
     this.role = playerRole === 'pilot' ? 'operator' : 'pilot';
-    this.control = playerRole === 'pilot' ? { flight: 'player', sensors: 'ai' } : { flight: 'ai', sensors: 'player' };
-    this.autonomy = 0.6;
-    this.ambT = 25; // реальные секунды до реплики
-    this.chkT = 2;
+    this.seat = this.role === 'pilot' ? 'front' : 'rear';
+    this.title = this.role === 'pilot' ? 'командир экипажа' : 'штурман-оператор';
+    this.duties = new Set(DUTIES[this.role]);
+    this.control = this.role === 'operator' ? { flight: 'player', sensors: 'ai' } : { flight: 'ai', sensors: 'player' };
+    this.autonomy = 0.65;
+    this.activity = { text: 'Предполётная проверка', area: 'systems', look: 'panel', hands: 'console', t: 0 };
+    this.stress = 0;
     this.said = new Set();
     this.lastContact = null;
-    this.pending = null; // вопрос напарника: {text, yes, no}
-    this.suspect = 0; // подозрение, что нас обнаружили
+    this.pending = null;
+    this.suspect = 0;
     this.lastRwr = new Set();
-    this.lastCalm = 0;
     this.sigSaid = 0;
     this.lastReroute = -999;
     this.egressing = false;
-    this.wired = false;
+    this.ambT = 40;
+    this.chkT = 2;
+    this.workT = 5;
+    this.statusT = 900;
+    this.autoSaidT = -99;
+    this.level = 0;
+    this.monitors = makeMonitors(this);
     this.wire();
   }
 
+  // ---------- речь и деятельность ----------
   say(text, prio = 1) { this.G.crewSay(text, prio); }
+  isMine(area) { return this.duties.has(area); }
+  setActivity(text, area = 'systems', look = 'panel', hands = null) {
+    this.activity = { text, area, look, hands: hands || (look === 'out' ? 'stick' : 'console'), t: this.G.t };
+  }
+  observe(area, text, id, kind = 'watch') {
+    this.setActivity(kind === 'resolved' ? 'Наблюдение за обстановкой' : `Слежу: ${AREAS[area]?.name.toLowerCase() || area}`, area, 'panel');
+    this.say(text, 1);
+    this.G.bus.emit('crewObserve', { area, text, id, kind });
+  }
+  propose(spec) { this.G.propose({ ...spec, from: this.name }); }
 
-  // ---------- подписки на события ----------
+  // ---------- подписки ----------
   wire() {
     const G = this.G, bus = G.bus;
+    // автоматика сделала что-то — напарник рассказывает о важном и о своей зоне
+    bus.on('autoAction', (ev) => {
+      const lvl = ev.level;
+      const mine = this.isMine(ev.area);
+      if (lvl === 'warning') { ev.spoken = true; this.stress = Math.min(1, this.stress + 0.25); this.setActivity(`Аварийная процедура: ${AREAS[ev.area]?.name.toLowerCase() || ''}`, ev.area, 'panel'); this.say(ev.text, 3); return; }
+      if (lvl === 'caution') { ev.spoken = true; this.setActivity(`Устраняю: ${AREAS[ev.area]?.name.toLowerCase() || ''}`, ev.area, 'panel'); this.say(ev.text, 2); return; }
+      if (mine && G.t - this.autoSaidT > 20) { ev.spoken = true; this.autoSaidT = G.t; this.say(ev.text, 1); }
+    });
+    bus.on('sysDecision', (spec) => this.decideFromSystems(spec));
+    bus.on('decisionDone', ({ d, o }) => this.reactDecision(d, o));
+    bus.on('proposalDone', ({ p, accepted, auto }) => { if (auto) return; if (!accepted && rnd() < 0.5) G.timers.push({ t: G.t + 1.5, fn: () => {} }); });
+    bus.on('apDisconnect', ({ why }) => this.say(`Автопилот отключился — ${why}. ${this.role === 'pilot' ? 'Держу вручную.' : 'Самолёт в ручном, держи!'}`, 3));
+    bus.on('airframeHit', ({ main, affected }) => {
+      this.stress = 1;
+      this.setActivity('Оценка повреждений', 'airframe', 'panel');
+      G.timers.push({ t: G.t + 4, fn: () => this.say(`Попадание в ${main.name.toLowerCase()}${affected.length > 1 ? `, задеты ещё ${affected.length - 1} ${plural(affected.length - 1, 'отсек', 'отсека', 'отсеков')}` : ''}. Разбираюсь.`, 2) });
+    });
+    bus.on('componentHeavy', (c) => G.timers.push({ t: G.t + 6, fn: () => this.say(`${c.name}: серьёзные разрушения. ${this.componentEffect(c)}`, 2) }));
+    bus.on('fireOut', (c) => {});
+    bus.on('fireCritical', (c) => this.say(`Пожар в баке не унимается! ${c.name}! Нужно решать немедленно!`, 3));
+    bus.on('overG', () => this.say('Не тяни так! Повреждённое крыло не выдержит перегрузку!', 3));
     bus.on('esmNew', (tr) => {
-      if (tr.air) return;
-      if (G.t < 6) return;
+      if (tr.air || G.t < 6) return;
       const a = G.mission.aoi;
       const toAoi = Math.abs(angDiff(tr.brg, bearing(G.ac.x, G.ac.y, a.x, a.y))) < 25;
       const interesting = (toAoi && tr.em.type !== 'comms') || (tr.em.type === 'fc' && tr.d < 110);
-      if (interesting && !this.said.has('sig' + tr.id) && this.sigSaid++ < 6) {
+      if (interesting && !this.said.has('sig' + tr.id) && G.t - (this._sigT ?? -99) > 50 && this.sigSaid++ < 6) {
+        this._sigT = G.t;
         this.said.add('sig' + tr.id);
+        this.setActivity(`Анализ сигнала ${tr.id}`, 'sens', 'panel', 'keyboard');
         this.say(`Получаю интересный сигнал. Пеленг ${fmtHdg(tr.brg)}, ${tr.band}-диапазон. Источник пока неизвестен.`, 2);
         if (this.control.sensors === 'ai' && !G.sensors.focus) G.sensors.focus = tr;
       }
     });
-    bus.on('esmClass', (tr) => {
-      if (tr.air || !this.said.has('sig' + tr.id)) return;
-      this.say(`Сигнал ${tr.id} классифицирован как военный: ${tr.classText}.`, 1);
-    });
-    bus.on('esmIdent', (tr) => {
-      if (tr.air) return;
-      if (this.said.has('sig' + tr.id)) this.say(`Анализ ${tr.id} завершён: ${tr.classText}. ${tr.fix ? `Место — ±${tr.fix.errMaj.toFixed(1)} км.` : 'Для координат нужна база пеленгования.'}`, 2);
-    });
+    bus.on('esmClass', (tr) => { if (!tr.air && this.said.has('sig' + tr.id)) this.say(`Сигнал ${tr.id} классифицирован как военный: ${tr.classText}.`, 1); });
+    bus.on('esmIdent', (tr) => { if (!tr.air && this.said.has('sig' + tr.id)) this.say(`Анализ ${tr.id} завершён: ${tr.classText}. ${tr.fix ? `Место — ±${tr.fix.errMaj.toFixed(1)} км.` : 'Для координат нужна база пеленгования.'}`, 2); });
     bus.on('esmDecoy', (tr) => this.say(`${tr.id}: слишком чистый сигнал. Ни дрейфа, ни прыжков частоты. Похоже на имитатор — ложная цель.`, 2));
     bus.on('contactConfirmed', (c) => {
       this.lastContact = c;
@@ -62,6 +117,7 @@ export class Copilot {
       if (c.best === 'decoy') this.say(`${c.id} — ложная цель, подтверждено двумя средствами.`, 1);
       else this.say(`${c.id} подтверждён: ${KINDS[c.best]?.name.toLowerCase()}. Данные двух независимых средств совпадают.`, 1);
     });
+    bus.on('taskStart', (t) => this.setActivity(`${{ sar: 'Съёмка РСА', eo: 'Оптическая съёмка', lorop: 'Съёмка ЛОРОП', flir: 'Тепловизор' }[t.type]}${t.target?.id ? ' — ' + t.target.id : ''}`, 'sens', 'panel', 'stick2'));
     bus.on('taskDone', ({ task, found, q }) => {
       const nm = { sar: 'РСА', eo: 'Оптика', lorop: 'Длиннофокусная камера', flir: 'Тепловизор' }[task.type];
       if ((task.by === 'watch' || task.by === 'ai') && !found.length) return;
@@ -73,69 +129,300 @@ export class Copilot {
       if (e.kind === 'hunt' && !this.said.has('hunt' + Math.floor(G.t / 120))) {
         this.said.add('hunt' + Math.floor(G.t / 120));
         this.suspect = Math.min(1, this.suspect + 0.4);
-        this.say(`Перехват: «${e.text}» Это про нас, командир.`, 2);
+        this.say(`Перехват: «${e.text}» Это про нас.`, 2);
       } else if (e.kind === 'survivors') this.say(`Есть выход на аварийной частоте! «${e.text}» Пеленг ${fmtHdg(e.brg)}.`, 3);
-      else if (e.kind === 'schedule') this.say(`Перехватил график дежурства: ${e.text}`, 1);
+      else if (e.kind === 'schedule' && !this.said.has('sched' + e.src.id)) { this.said.add('sched' + e.src.id); this.say(`Перехватил график дежурства: ${e.text}`, 1); }
       else if (e.enc && !this.said.has('enc' + e.src.id)) { this.said.add('enc' + e.src.id); this.say(`Шифрованный трафик высшей категории, пеленг ${fmtHdg(e.brg)}. Так охраняют что-то важное.`, 2); }
     });
     bus.on('activity', ({ c, text }) => this.say(`${c.id}: ${text}. Фиксирую.`, 1));
-    bus.on('txStart', (p) => this.say(p.method === 'satcom' ? `Передаю пакет по спутнику: ${p.list.length} ${plural(p.list.length, 'контакт', 'контакта', 'контактов')}. Секунд ${Math.round(p.dur)} мы излучаем.` : `Сбрасываю данные через «Око» узким лучом. Секунд ${Math.round(p.dur)}.`, 1));
-    bus.on('txDone', (p) => G.comms.command(pickOne(['Данные приняты. Хорошая работа, Сирин.', 'Пакет получен, обрабатываем.', 'Принято. Продолжайте по плану.'])));
+    bus.on('txStart', (p) => { this.setActivity(p.method === 'satcom' ? 'Передача по спутнику' : 'Передача через «Око»', 'comm', 'panel', 'keyboard'); this.say(p.method === 'satcom' ? `Передаю пакет по спутнику: ${p.list.length} ${plural(p.list.length, 'контакт', 'контакта', 'контактов')}. Секунд ${Math.round(p.dur)} мы излучаем.` : `Сбрасываю данные через «Око» узким лучом. Секунд ${Math.round(p.dur)}.`, 1); });
+    bus.on('txDone', () => G.comms.command(pickOne(['Данные приняты. Хорошая работа, Сирин.', 'Пакет получен, обрабатываем.', 'Принято. Продолжайте по плану.'])));
     bus.on('txFail', ({ why }) => this.say(`Передача сорвалась: ${why}.`, 2));
-    bus.on('maws', ({ brg, d }) => {
-      const rel = clockPos(angDiff(G.ac.hdg, brg));
-      this.say(`Пуск ракеты! На ${rel} часов, ${Math.round(d)} километров!`, 3);
-    });
-    bus.on('hit', ({ zone }) => this.say(pickOne(['Попадание!', 'Нас зацепило!', 'Попадание! Держимся!']), 3));
+    bus.on('maws', ({ brg, d }) => { this.stress = 1; this.setActivity('Ракетная атака', 'def', `threat:${brg}`, 'stick'); this.say(`Пуск ракеты! На ${clockPos(angDiff(G.ac.hdg, brg))} часов, ${Math.round(d)} километров!`, 3); });
     bus.on('miss', () => this.say(pickOne(['Ушла! Ракета прошла мимо.', 'Мимо! Сработали ловушки.', 'Промах. Живём.']), 2));
     bus.on('enemyTier', ({ tier }) => {
       if (tier === 1) G.timers.push({ t: G.t + 20, fn: () => this.say('Эфир стал гуще. Кто-то включил лишние станции.', 1) });
       if (tier === 2) G.timers.push({ t: G.t + 15, fn: () => this.say('Похоже, нас ищут целенаправленно. Режимы РЛС поменялись, патрули перестроились.', 2) });
-      if (tier === 3) G.timers.push({ t: G.t + 10, fn: () => this.say('Весь район проснулся. Это охота, командир. На нас.', 2) });
+      if (tier === 3) G.timers.push({ t: G.t + 10, fn: () => this.say('Весь район проснулся. Это охота. На нас.', 2) });
     });
     bus.on('enemyHunters', () => G.timers.push({ t: G.t + 60, fn: () => { const ok = G.allies.alive().find((f) => f.role === 'awacs'); if (ok) G.allies.radio(ok, 'Сирин, взлёт пары с аэродрома, очень быстрые, РЛС не включают. Таких раньше не видели.'); } }));
-    bus.on('ambushSprung', (o) => this.say('Внимание! Новый излучатель совсем рядом — РЛС наведения включилась в упор! Это засада!', 3));
+    bus.on('ambushSprung', () => this.say('Внимание! Новый излучатель совсем рядом — РЛС наведения включилась в упор! Это засада!', 3));
     bus.on('waypoint', ({ wp }) => { if (wp.say) this.say(wp.say, 1); });
-    bus.on('allyDown', ({ f }) => G.timers.push({ t: G.t + 2, fn: () => this.say(`${f.call} сбит... Чёрт. ${f.def.name ? f.def.name[0].toUpperCase() + f.def.name.slice(1) : 'Экипаж'} — надеюсь, успели катапультироваться.`, 3) }));
-    bus.on('enemyDetect', ({ src }) => { this.suspect = Math.min(1, this.suspect + 0.04); });
-    bus.on('damage', ({ hit }) => { if (G.sys.damageLevel > 0.12 && !this.said.has('dmgHome')) { this.said.add('dmgHome'); G.timers.push({ t: G.t + 12, fn: () => this.damageAdvice() }); } });
+    bus.on('allyDown', ({ f }) => G.timers.push({ t: G.t + 2, fn: () => this.say(`${f.call} сбит... ${f.def.name ? f.def.name[0].toUpperCase() + f.def.name.slice(1) : 'Экипаж'} — надеюсь, успели катапультироваться.`, 3) }));
+    bus.on('allyHit', ({ f }) => this.say(`${f.call} получил повреждения.`, 2));
+    bus.on('enemyDetect', () => { this.suspect = Math.min(1, this.suspect + 0.04); });
+    bus.on('routeEnd', () => { if (!this.egressing) this.say('Маршрут закончился, встаю в вираж здесь. Куда дальше?', 1); });
   }
 
-  damageAdvice() {
-    const G = this.G;
-    const dl = Math.round(G.sys.damageLevel * 100);
-    G.decide({
-      id: 'damaged', title: 'Самолёт повреждён',
-      text: `Повреждения около ${dl}%. Автоматика держит, но запас прочности уже не тот. Продолжаем задание или уходим?`,
-      options: [
-        { label: 'Продолжаем разведку', kw: /продолж|остаемся|работаем/, act: () => this.say('Понял. Продолжаем, но аккуратно. Скажи — и уходим.') },
-        { label: 'Уходим домой', kw: /уход|домой|отход/, act: () => this.prepareEgress(true) },
-        { label: 'Уходим под прикрытием', kw: /прикрыт|сопровожд/, act: () => { this.prepareEgress(true); G.allies.requestEscortHome('самолёт повреждён'); } },
-      ],
-      timeout: 45, def: 0,
-    });
-  }
-
-  // ---------- периодический анализ обстановки ----------
+  // ---------- главный цикл ----------
   update(dt, dtReal) {
-    const G = this.G, ac = G.ac;
-    this.chkT -= dt;
-    if (this.chkT <= 0) { this.chkT = 2.5; this.analyze(); }
-    // окружающая беседа (в реальном времени)
-    const calm = this.isCalm();
-    if (calm) { this.ambT -= dtReal; if (this.ambT <= 0) { this.ambT = 55 + rnd() * 70; this.ambient(); } }
-    // поиск баз пеленгации и автоматика сенсоров
-    if (this.control.sensors === 'ai') this.autoSensors(dt);
-    if (this.refuelT > 0) {
-      this.refuelT -= dt;
-      G.sys.fuel.kg = Math.min(G.sys.fuel.cap, G.sys.fuel.kg + dt * 60);
-      if (this.refuelT <= 0) this.say('Дозаправка закончена. Баки полные, спасибо Колодцу.', 1);
+    const G = this.G;
+    if (dt > 0) {
+      for (const m of this.monitors) m.update(dt);
+      this.chkT -= dt;
+      if (this.chkT <= 0) { this.chkT = 2.5; this.analyze(); }
+      if (this.control.sensors === 'ai') this.autoSensors(dt);
+      if (this.isMine('sens') || this.control.sensors === 'ai') reconGeometry(this, dt);
+      this.survivability();
+      this.phases(dt);
+      this.work(dt);
+      this.handFly(dt);
+      this.engineRelight(dt);
+      this.stress = Math.max(0, this.stress - dt * 0.004);
+      if (this.refuelT > 0) {
+        this.refuelT -= dt;
+        G.sys.fuel.kg = Math.min(G.sys.fuel.cap, G.sys.fuel.kg + dt * 60);
+        if (this.refuelT <= 0) this.say('Дозаправка закончена. Баки полные, спасибо «Колодцу».', 1);
+      }
     }
+    if (dtReal > 0 && this.isCalm()) { this.ambT -= dtReal; if (this.ambT <= 0) { this.ambT = 60 + rnd() * 80; this.ambient(); } }
   }
 
   isCalm() {
     const G = this.G;
-    return !G.sensors.rwr.some((r) => r.lock) && !G.combat.threatToUs().length && !G.decisions.length && G.enemy.tier < 3 && performance.now() - (G.lastMsgAt || 0) > 20000;
+    return !G.sensors.rwr.some((r) => r.lock) && !G.combat.threatToUs().length && !G.decisions.length && !G.proposals.length && G.enemy.tier < 3 && performance.now() - (G.lastMsgAt || 0) > 20000 && this.level < 2;
+  }
+
+  // Текущая работа напарника — видна в интерфейсе и в анимации кабины
+  work(dt) {
+    const G = this.G, ac = G.ac;
+    this.workT -= dt;
+    if (this.workT > 0) return;
+    this.workT = 18 + rnd() * 25;
+    if (G.t - this.activity.t < 12 && this.activity.area !== 'idle') return;
+    const opts = [];
+    if (this.role === 'operator' || this.control.sensors === 'ai') {
+      const f = G.sensors.focus;
+      if (f && f.active) opts.push([`Анализ сигнала ${f.id} — ${Math.round(f.progress * 100)}%`, 'sens', 'panel', 'keyboard']);
+      if (G.sensors.activeTracks().length) opts.push(['Сверяю пеленги', 'sens', 'panel', 'keyboard']);
+      opts.push(['Слушаю эфир', 'comm', 'panel', 'console']);
+      if (G.intel.contacts.length) opts.push([`Разбираю снимки и объекты (${G.intel.contacts.length})`, 'sens', 'panel', 'stick2']);
+      if (G.allies.alive().length) opts.push(['Связь с группой прикрытия', 'allies', 'panel', 'console']);
+    }
+    if (this.role === 'pilot' || this.control.flight === 'ai') {
+      opts.push(['Пилотирование', 'flight', 'out', 'stick']);
+      opts.push(['Смотрю за воздухом', 'flight', 'out-left', 'stick']);
+      opts.push(['Смотрю за воздухом', 'flight', 'out-right', 'stick']);
+      opts.push(['Контроль двигателей и топлива', 'engines', 'panel', 'throttle']);
+    }
+    opts.push(['Контроль систем', 'systems', 'panel', 'console']);
+    const o = pickOne(opts);
+    this.setActivity(o[0], o[1], o[2], o[3]);
+  }
+
+  // ---------- ручное пилотирование напарником (когда автопилот недоступен) ----------
+  handFly(dt) {
+    const G = this.G, ac = G.ac;
+    if (ac.ap.mode !== 'MAN' || ac.phase === 'landed' || ac.phase === 'lost') return;
+    if (this.control.flight !== 'ai') {
+      // игрок пилотирует; если он бросил ручку надолго — предлагаем помощь
+      const idle = Math.abs(ac.manual.roll) < 0.02 && Math.abs(ac.manual.pitch) < 0.02;
+      this._idleT = idle ? (this._idleT || 0) + dt : 0;
+      if (this._idleT > 45 && !G.sys.flightLimits().apOk && !this.said.has('offerFly' + Math.floor(G.t / 600))) {
+        this.said.add('offerFly' + Math.floor(G.t / 600));
+        this.propose({ id: 'takeFly', area: 'flight', text: 'Автопилот недоступен, а самолёт летит сам по себе. Давай я поведу из своей кабины, а ты займись остальным?', accept: () => { this.control.flight = 'ai'; this.say('Взял управление. Веду плавно.'); }, decline: () => this.say('Понял, самолёт твой.'), timeout: 20, def: 'accept' });
+      }
+      return;
+    }
+    // цель: точка маршрута, заданный курс или вираж — как автопилот, но «руками»
+    let desHdg = ac.ap.hdg ?? ac.hdg;
+    const w = ac.currentWp();
+    const ov = ac.ap.hdgOverride;
+    if (ov && G.t < ov.until) desHdg = ov.hdg;
+    else if (w) {
+      desHdg = bearing(ac.x, ac.y, w.x, w.y);
+      if (dist(ac.x, ac.y, w.x, w.y) < 4) { G.bus.emit('waypoint', { wp: w, idx: ac.wp }); ac.wp++; }
+    } else if (ac.ap.orbit) {
+      const o = ac.ap.orbit;
+      desHdg = norm360(bearing(o.x, o.y, ac.x, ac.y) + 90 * o.dir + clamp((dist(ac.x, ac.y, o.x, o.y) - o.r) / o.r, -1, 1) * 45 * o.dir);
+    }
+    const lim = G.sys.flightLimits();
+    const bankWant = clamp(angDiff(ac.hdg, desHdg) * 1.2, -Math.min(20, lim.maxBank), Math.min(20, lim.maxBank));
+    ac.manual.roll = clamp((bankWant - ac.bank) / Math.max(10, lim.maxBank) * 1.4 + bankWant / Math.max(10, lim.maxBank) * 0.6, -1, 1);
+    const altTgt = Math.min(ac.ap.alt, ac.ceilingFt() - 1000);
+    ac.manual.pitch = clamp((altTgt - ac.altFt) / 6000 - ac.vsFpm / 9000, -0.6, 0.6);
+    if (!lim.atOk) ac.manualThrottle = clamp(0.85 + (0.78 - ac.mach) * 2, 0.4, 1);
+    this.setActivity('Ручное пилотирование', 'flight', 'out', 'stick');
+  }
+
+  // предложение перезапустить исправный двигатель
+  engineRelight(dt) {
+    const G = this.G, ac = G.ac;
+    this._rlT = (this._rlT || 0) - dt;
+    if (this._rlT > 0) return;
+    this._rlT = 20;
+    for (const e of G.sys.eng) {
+      if (e.state !== 'OFF' || e.health < 0.3 || G.proposals.some((p) => p.id === 'relight' + e.i)) continue;
+      if (this.said.has('relight' + e.i + Math.floor(G.t / 400))) continue;
+      this.said.add('relight' + e.i + Math.floor(G.t / 400));
+      if (ac.altFt > 42000) { this.say(`Двигатель ${e.i + 1} исправен, но запустить его можно только ниже сорока двух тысяч.`, 1); continue; }
+      this.propose({ id: 'relight' + e.i, area: 'engines', text: `Двигатель ${e.i + 1} выключен, но по диагностике цел. Высота позволяет — попробуем запустить?`, accept: () => { const r = G.sys.action('eng.relight', e.i); this.say(r.ok ? 'Запуск… следим за температурой.' : `Не выходит: ${r.msg}.`); }, decline: () => this.say('Понял, летим на одном.'), timeout: 25, def: G.sys.eng.every((x) => !x.run) ? 'accept' : 'decline' });
+    }
+  }
+
+  // ---------- живучесть ----------
+  survivability() {
+    const G = this.G;
+    const L = G.airframe.level;
+    if (L === this.level) return;
+    const prev = this.level;
+    this.level = L;
+    G.bus.emit('survLevel', { level: L, prev });
+    if (L <= prev) {
+      if (L === 0) this.say('Все параметры в норме. Хорошо.', 1);
+      return;
+    }
+    if (L === 1) this.say('Есть повреждения, но некритично — основные системы работают.', 2);
+    if (L === 2) {
+      this.setActivity('Перераспределение ресурсов', 'airframe', 'panel');
+      const off = [];
+      for (const id of ['lorop', 'eo', 'wxr']) { const u = G.sys.by[id]; if (u.mode === 'on' && !G.sensors.tasks.length) { u.mode = 'stby'; off.push(u.short); } }
+      if (G.sys.cooling.load > G.sys.cooling.cap * 0.8) G.sys.cooling.limitLoad = true;
+      this.say(`Серьёзные повреждения. Отключаю второстепенное${off.length ? ` (${off.join(', ')})` : ''}, перераспределяю питание и охлаждение. Летим.`, 2);
+    }
+    if (L === 3) this.criticalDecision();
+    if (L === 4) {
+      this.setActivity('Аварийный режим', 'airframe', 'out', 'stick');
+      this.say('Аварийный режим. Самолёт летит, но всё на пределе — делаем всё плавно, малые крены, без резких движений.', 3);
+      G.sys.gentle = true;
+      if (!this.said.has('emerg4')) { this.said.add('emerg4'); G.timers.push({ t: G.t + 8, fn: () => { if (!this.egressing) this.criticalDecision(true); } }); }
+    }
+  }
+
+  criticalDecision(emerg = false) {
+    const G = this.G, ac = G.ac;
+    const alt = this.nearestAlternate();
+    const f = this.fuelToHome();
+    const dmg = G.airframe.summary().slice(0, 3).map((c) => `${c.short} ${Math.round(c.integrity * 100)}%`).join(', ');
+    G.decide({
+      id: 'critical', title: emerg ? 'Аварийный режим' : 'Критическое состояние',
+      text: `Повреждения: ${dmg || 'несколько систем'}. ${f.ok ? 'Топлива до базы хватает.' : 'Топлива до базы впритык.'} Ближайший аэродром — ${alt.name}, ${Math.round(dist(ac.x, ac.y, alt.x, alt.y))} км. Что делаем?`,
+      options: [
+        { label: `Аварийная посадка: ${alt.name}`, kw: /посад|аэродр|ближ/, act: () => this.emergencyLanding() },
+        { label: 'Уходим домой', kw: /домой|баз|уход/, act: () => { this.prepareEgress(true); G.allies.requestEscortHome('самолёт повреждён'); } },
+        { label: 'Меняем маршрут — подальше от ПВО', kw: /маршрут|обход|сменим/, act: () => { const cp = this.planEgress(); ac.directTo(cp.x, cp.y + 40, 'ОБХОД'); this.say('Ухожу от известных позиций ПВО. Задание пока не бросаем.'); } },
+        { label: 'Продолжаем задание', kw: /продолж|остаемся|задани/, act: () => this.say('Понял. Продолжаем, но я держу аварийный план наготове. Скажешь «садимся» — сразу развернусь.') },
+      ],
+      timeout: 40, def: G.airframe.level >= 4 ? 0 : 1,
+    });
+  }
+
+  componentEffect(c) {
+    return {
+      engL: 'Тяга первого двигателя упала.', engR: 'Тяга второго двигателя упала.',
+      wingL: 'Тянет влево, ЭДСУ парирует. Перегрузку не больше двух.', wingR: 'Тянет вправо, ЭДСУ парирует. Перегрузку не больше двух.',
+      tail: 'Хуже устойчивость по рысканию — будет раскачка.', nose: 'Носовые сенсоры пострадали — РСА и ИК-обзор под вопросом.',
+      sensorBay: 'Камеры и тепловизор могут не работать.', avionics: 'Разведкомплекс и связь могут отказывать.',
+      fuseCtr: 'Центральный бак и гидролинии — слежу за утечками.', fuseAft: 'Охлаждение и РЭП пострадали.', cockpit: 'Кабина цела, но ЭДСУ задета.',
+    }[c.id] || '';
+  }
+
+  nearestAlternate() {
+    const ac = this.G.ac;
+    return ALTERNATES.slice().sort((a, b) => dist(ac.x, ac.y, a.x, a.y) - dist(ac.x, ac.y, b.x, b.y))[0];
+  }
+
+  emergencyLanding() {
+    const G = this.G, ac = G.ac;
+    const alt = this.nearestAlternate();
+    this.egressing = true;
+    const route = [];
+    if (isEnemy(ac.x, ac.y)) {
+      const cp = this.planEgress();
+      route.push({ x: cp.x, y: cp.y, name: 'ГРАНИЦА' });
+    }
+    route.push({ x: alt.x, y: alt.y, name: alt.name.toUpperCase(), home: true, airfield: alt });
+    ac.setRoute(route);
+    if (ac.ap.mode !== 'MAN') ac.ap.mode = 'NAV';
+    G.emergencyField = alt;
+    G.sensors.stopSar(); G.sensors.tasks = [];
+    G.sys.emcon = Math.max(G.sys.emcon, 1);
+    this.setActivity(`Аварийный заход: ${alt.name}`, 'flight', 'out', 'stick');
+    this.say(`Идём на аварийную посадку: ${alt.name}, ${Math.round(dist(ac.x, ac.y, alt.x, alt.y))} км. Запрашиваю аэродром, предупреждаю группу.`, 2);
+    G.comms.enqueue({ from: `${alt.name}-Старт`, kind: 'radio', text: 'Сирин, понял вас. Полоса свободна, аварийные службы на старте.' }, 5);
+    G.allies.requestEscortHome('аварийная посадка');
+  }
+
+  // ---------- системные решения: автоматика исчерпала возможности ----------
+  decideFromSystems(spec) {
+    const G = this.G;
+    const mine = this.isMine(spec.area);
+    const lead = mine ? 'Автоматика не справляется. ' : '';
+    G.decide({ ...spec, text: lead + spec.text });
+  }
+
+  reactDecision(d, o) {
+    if (!o || d.auto) return;
+    const risky = /риск|продолж|как есть|напрям/i.test(o.label);
+    const safe = /домой|посад|уход|отвер|огранич|выключ|обой|малый/i.test(o.label);
+    const G = this.G;
+    G.timers.push({ t: G.t + 1.2, fn: () => {
+      if (risky) this.say(pickOne(['Рискуем. Ладно, я слежу.', 'Принял. Но если пойдёт хуже — скажу сразу.', 'Хорошо. Держу руку на пульсе.']), 1);
+      else if (safe) this.say(pickOne(['Правильно.', 'Разумно.', 'Согласен, делаю.']), 1);
+    } });
+  }
+
+  // ---------- проверка систем по запросу ----------
+  systemCheck() {
+    const G = this.G, sys = G.sys, ac = G.ac;
+    this.setActivity('Проверка систем', 'systems', 'panel', 'console');
+    this.say('Проверяю.', 2);
+    const step = (t, fn) => G.timers.push({ t: G.t + t, fn });
+    step(2.5, () => {
+      const e = sys.eng;
+      const parts = e.map((x, i) => (!x.run ? `${i + 1}-й выключен` : x.vib > 1.2 || x.egt > 840 || x.health < 0.8 ? `${i + 1}-й — EGT ${Math.round(x.egt)}, вибрация ${x.vib.toFixed(1)}` : null)).filter(Boolean);
+      this.say(parts.length ? `Двигатели: ${parts.join('; ')}.` : `Двигатели в норме, температуры ровные — ${Math.round(e[0].egt)} и ${Math.round(e[1].egt)}.`, 1);
+    });
+    step(5, () => {
+      const h = sys.hyd.c;
+      const hyd = h.A.press > 2600 && h.B.press > 2600 && !h.A.leak && !h.B.leak ? 'гидравлика без отклонений' : `гидравлика: A ${Math.round(h.A.press)}, B ${Math.round(h.B.press)}${h.A.leak || h.B.leak ? ', есть утечка' : ''}`;
+      const el = sys.elec.mode === 'NORM' ? 'электрика в норме' : `электрика: ${{ SINGLE: 'один генератор', APU: 'только ВСУ', BACKUP: 'резервный генератор', EMERG: 'аккумулятор' }[sys.elec.mode]}`;
+      const res = ac.altFt < 52000 && sys.elec.src.apu.health > 0.3 ? 'резервное питание доступно' : sys.elec.src.backup.health > 0.3 ? 'ВСУ на этой высоте не запустится, но резервный генератор готов' : 'резервов питания нет';
+      this.say(`${hyd[0].toUpperCase() + hyd.slice(1)}, ${el}, ${res}.`, 1);
+    });
+    step(7.5, () => {
+      const f = this.fuelToHome();
+      const cool = sys.cooling.auto ? (Math.max(...Object.values(sys.cooling.bay)) < 0.75 ? 'охлаждение в автомате, температуры в норме' : 'охлаждение работает с нагрузкой') : 'охлаждение в ручном режиме';
+      const sens = sys.list.filter((u) => u.group === 'sens' && (u.health < 0.55 || !u.powered)).map((u) => u.short);
+      this.say(`Топливо ${(sys.fuel.kg / 1000).toFixed(1)} тонны, ${f.ok ? `до дома с запасом ${Math.round((f.have - f.need) / 100) * 100} кг` : 'до дома впритык'}. ${cool[0].toUpperCase() + cool.slice(1)}. ${sens.length ? `Разведкомплекс: проблемы — ${sens.join(', ')}.` : 'Разведкомплекс: все сенсоры работают.'}`, 1);
+    });
+    step(10, () => {
+      const L = G.airframe.level;
+      this.say(L === 0 ? 'Итого: самолёт полностью исправен.' : `Итого: ${LEVELS[L].toLowerCase()}. ${G.airframe.summary().slice(0, 2).map((c) => `${c.name} — ${Math.round(c.integrity * 100)}%`).join(', ')}.`, 1);
+      this.setActivity('Наблюдение за обстановкой', 'idle', 'out');
+    });
+  }
+
+  damageReport() {
+    const G = this.G;
+    const s = G.airframe.summary();
+    if (!s.length) return 'Повреждений нет. Планер цел.';
+    return `${LEVELS[G.airframe.level]}. ${s.map((c) => `${c.name} — ${Math.round(c.integrity * 100)}%${c.fire ? ', ПОЖАР' : ''}`).join('; ')}. ${G.sys.cautions().slice(0, 3).map((c) => c.text).join(', ')}.`;
+  }
+
+  // ---------- этапы полёта ----------
+  phases(dt) {
+    const G = this.G, ac = G.ac;
+    const toBorder = ac.y - borderY(ac.x);
+    if (!this.said.has('preEntry') && toBorder > -18 && toBorder < 0 && !this.egressing) {
+      this.said.add('preEntry');
+      const sys = G.sys;
+      this.setActivity('Проверка перед входом', 'systems', 'panel', 'console');
+      this.say(`Через пару минут линия. Проверка перед входом: излучение — ${['свободное, советую ограничить', 'ограниченное', 'молчание'][sys.emcon]}, люки закрыты, ловушки — ${sys.cm.chaff + sys.cm.flares}, РЭП в резерве. Готовы.`, 1);
+    }
+    if (this.egressing && !this.said.has('home') && G.wasEnemy && !isEnemy(ac.x, ac.y)) {
+      this.said.add('home');
+      G.timers.push({ t: G.t + 6, fn: () => this.say(`Мы дома. Можно выдохнуть. ${G.intel.unreported().length ? 'Остальные данные доставим на борту.' : 'Все данные переданы.'}`, 1) });
+    }
+    this.statusT -= dt;
+    if (this.statusT <= 0) {
+      this.statusT = 1200 + rnd() * 600;
+      if (this.isCalm()) {
+        const f = this.fuelToHome();
+        const lvl = G.airframe.level;
+        this.say(`${Math.round(G.t / 60)} минут в полёте. Топливо ${f.ok ? 'по плану' : 'на пределе'}, ${lvl ? 'повреждения под контролем' : 'системы в норме'}, ${G.enemy.tier === 0 && this.suspect < 0.3 ? 'противник спокоен' : 'противник насторожен'}.`, 1);
+      }
+    }
   }
 
   analyze() {
@@ -299,6 +586,7 @@ export class Copilot {
   }
 
   // Автоматическая работа сенсоров, если разведка на напарнике
+
   autoSensors(dt) {
     const G = this.G, s = G.sensors, ac = G.ac;
     this._asT = (this._asT || 0) - dt;
@@ -320,6 +608,7 @@ export class Copilot {
   }
 
   // ---------- отход ----------
+
   planEgress() {
     const G = this.G, ac = G.ac;
     let best = null, bc = 1e9;
@@ -344,6 +633,16 @@ export class Copilot {
   }
 
   prepareEgress(execute) {
+    if (execute && !isEnemy(this.G.ac.x, this.G.ac.y)) {
+      // уже над своей территорией — прямо на базу
+      const G = this.G, ac = G.ac;
+      this.egressing = true;
+      ac.setRoute([{ x: HOME.x, y: HOME.y, name: 'БАЗА', home: true }]);
+      if (ac.ap.mode !== 'MAN' && G.sys.flightLimits().apOk) ac.ap.mode = 'NAV';
+      G.sensors.stopSar(); G.sensors.tasks = [];
+      this.say(`Мы над своими — идём прямо на базу, ${Math.round(dist(ac.x, ac.y, HOME.x, HOME.y))} км.`, 1);
+      return;
+    }
     const G = this.G, ac = G.ac, sys = G.sys;
     G.sensors.stopSar();
     G.sensors.tasks = [];
@@ -356,8 +655,10 @@ export class Copilot {
     const fuelNeed = this.fuelToHome();
     if (execute) {
       this.egressing = true;
-      ac.setRoute([{ x: cp.x, y: cp.y + 25, name: 'ОТХОД' }, { x: cp.x, y: cp.y, name: 'ГРАНИЦА', say: 'Пересекли линию. Мы над своими.' }, { x: HOME.x, y: HOME.y, name: 'БАЗА', home: true }]);
-      ac.ap.mode = 'NAV'; ac.ap.altLocked = false;
+      ac.setRoute([{ x: cp.x, y: cp.y + 25, name: 'ОТХОД' }, { x: cp.x, y: cp.y, name: 'ГРАНИЦА' }, { x: HOME.x, y: HOME.y, name: 'БАЗА', home: true }]);
+      if (ac.ap.mode === 'MAN' && this.control.flight === 'ai') this.say('Автопилота нет — веду вручную по маршруту отхода.', 1);
+      if (G.sys.flightLimits().apOk && ac.ap.mode !== 'MAN') ac.ap.mode = 'NAV';
+      ac.ap.altLocked = false;
       ac.ap.alt = Math.max(ac.altFt, Math.min(ac.ceilingFt() - 1500, 60000));
       const eta = dist(ac.x, ac.y, cp.x, cp.y) / Math.max(0.1, ac.gs || ac.tas);
       this.say(`Уходим. Маршрут отхода через ${G.world.placeName(cp.x, cp.y + 20)}, до границы ${fmtDur(eta)}. Излучение — минимум. ${fuelNeed.ok ? 'Топлива хватает.' : 'Топлива впритык!'}`, 2);
@@ -416,6 +717,7 @@ export class Copilot {
   }
 
   // ---------- оборона от ракет (экстренная автономия) ----------
+
   missileDefense(m) {
     const G = this.G, ac = G.ac, sys = G.sys;
     G.combat.dispense('both');
@@ -435,6 +737,7 @@ export class Copilot {
   }
 
   // ---------- окружающая беседа ----------
+
   ambient() {
     const G = this.G, ac = G.ac, w = G.weather;
     const lines = [];
@@ -464,216 +767,21 @@ export class Copilot {
   }
 
   // ---------- выполнение приказов игрока ----------
+
+  // ---------- приказы игрока ----------
   handle(p) {
-    const G = this.G;
     const done = new Set();
     const replies = [];
     for (const it of p.intents) {
       if (done.has(it.intent)) continue;
       done.add(it.intent);
-      const r = this.exec(it, p);
+      const r = execIntent(this, it, p);
       if (r) replies.push(r);
     }
-    if (!p.intents.length) replies.push(pickOne(['Не понял тебя. Скажи иначе — например: «курс 270», «запеленгуй источник», «передай данные», «уходим домой».', 'Повтори, командир, не разобрал. Что делаем?']));
+    if (!p.intents.length) replies.push(pickOne(['Не понял тебя. Скажи иначе — например: «курс 270», «запеленгуй источник», «проверь состояние систем», «уходим домой».', 'Повтори, не разобрал. Что делаем?']));
     if (replies.length) this.say(replies.join(' '), 2);
   }
-
-  resolveContact(ref, fallbackAoi = true) {
-    const G = this.G, ac = G.ac;
-    const C = G.intel.contacts;
-    if (ref?.contact) return C.find((c) => c.id === ref.contact) || null;
-    if (ref?.track) { const tr = G.sensors.tracks.find((t) => t.id === ref.track); return tr ? (G.intel.get(tr.obj) || { x: tr.fix?.x, y: tr.fix?.y, track: tr, id: tr.id, fake: true }) : null; }
-    if (ref?.selected && G.ui?.selected) return G.ui.selected;
-    if (G.ui?.selected) return G.ui.selected;
-    if ((ref?.pronoun || ref?.selected) && this.lastContact) return this.lastContact;
-    const unc = C.filter((c) => !c.confirmed && !c.dropped).sort((a, b) => dist(ac.x, ac.y, a.x, a.y) - dist(ac.x, ac.y, b.x, b.y))[0];
-    if (unc) return unc;
-    if (this.lastContact) return this.lastContact;
-    if (fallbackAoi) { const a = G.mission.aoi; return { x: a.x, y: a.y, id: 'район задания', fake: true }; }
-    return null;
-  }
-
-  exec(it, p) {
-    const G = this.G, ac = G.ac, sys = G.sys, s = G.sensors;
-    const ap = ac.ap;
-    switch (it.intent) {
-      case 'affirm': case 'negate': {
-        if (this.pending) { const pd = this.pending; this.pending = null; (it.intent === 'affirm' ? pd.yes : pd.no)?.(); return null; }
-        const d = G.decisions[G.decisions.length - 1];
-        if (d) { G.resolveDecision(d, it.intent === 'affirm' ? d.def ?? 0 : (d.options.length > 1 ? d.options.length - 1 : 0)); return null; }
-        return it.intent === 'affirm' ? 'Принял.' : 'Понял, отставить.';
-      }
-      case 'egress_prep': this.prepareEgress(false); return null;
-      case 'egress': this.prepareEgress(true); return null;
-      case 'player_fly':
-        this.control.flight = 'player'; ap.mode = 'MAN';
-        return 'Управление у тебя. Автопилот отключён.';
-      case 'fly_delegate':
-        this.control.flight = 'ai';
-        if (ap.mode === 'MAN') { ap.mode = ac.currentWp() ? 'NAV' : 'HDG'; ap.hdg = ac.hdg; }
-        ap.alt = ac.altFt;
-        return `Понял, держу курс ${fmtHdg(ac.hdg)}${ap.mode === 'NAV' ? ' по маршруту' : ''}.${p.intents.some((i) => i.intent === 'player_sensors') ? ' Разведка на тебе, если что — подскажу.' : ' Самолёт на мне.'}`;
-      case 'player_sensors':
-        this.control.sensors = 'player';
-        return p.intents.some((i) => i.intent === 'fly_delegate') ? null : 'Сенсоры у тебя. Буду следить за угрозами и системами.';
-      case 'sensors_delegate':
-        this.control.sensors = 'ai';
-        return 'Беру разведку на себя: анализ, пеленгация, пассивная съёмка. Об излучающих режимах буду спрашивать.';
-      case 'autonomy':
-        this.autonomy = 0.95; this.control.flight = 'ai'; this.control.sensors = 'ai';
-        if (ap.mode === 'MAN') ap.mode = 'NAV';
-        return 'Понял. Действую по обстановке, о важном — сразу доложу.';
-      case 'evade': {
-        G.combat.dispense('both');
-        const th = G.combat.threatToUs()[0];
-        const dir = th ? (angDiff(ac.hdg, bearing(ac.x, ac.y, th.x, th.y)) > 0 ? -1 : 1) : (rnd() < 0.5 ? -1 : 1);
-        ac.evade(dir, 15, -3000);
-        return `Манёвр! Ловушки пошли, ухожу ${dir < 0 ? 'влево' : 'вправо'}.`;
-      }
-      case 'ecm_on':
-        if (!sys.avail('ecm')) return 'РЭП неисправна.';
-        sys.ecmActive = true; sys.setMode('ecm', 'on');
-        return 'РЭП включена. Учти — это излучение, нас услышат.';
-      case 'ecm_off': sys.ecmActive = false; sys.setMode('ecm', 'stby'); return 'РЭП выключена.';
-      case 'emcon2': sys.emcon = 2; s.stopSar(); sys.ecmActive = false; return 'Полное радиомолчание. Только пассивные средства. Передавать данные не сможем, пока не снимешь.';
-      case 'emcon0': sys.emcon = 0; return 'Ограничения на излучение сняты. Но помни — каждый импульс РСА кто-то слушает.';
-      case 'emcon1': sys.emcon = 1; return 'Ограниченный режим: излучаем только по необходимости.';
-      case 'report_tx': {
-        const m = /(^|\s)(око|ока|оку)(\s|$)|ретранслят|дрло|луч/.test(it.text) ? 'relay' : /спутник|satcom|сатком/.test(it.text) ? 'satcom' : 'auto';
-        if (sys.emcon >= 2 && m !== 'relay') {
-          this.pending = { yes: () => { sys.emcon = 1; this.exec(it, p); }, no: () => this.say('Ждём.') };
-          return 'Мы в радиомолчании. Снять на время передачи?';
-        }
-        const r = G.intel.startReport(m);
-        if (!r.ok) return `Передать не могу: ${r.why}.`;
-        return r.method === 'satcom' && G.enemy.tier >= 2 ? 'Передаю. Риск есть — посты РТР могут засечь всплеск.' : null;
-      }
-      case 'sar': {
-        const c = this.resolveContact(it.ref || p.ref);
-        if (sys.emcon >= 2) {
-          this.pending = { yes: () => { sys.emcon = 1; const r = s.startTask('sar', c.x, c.y, c, 'player'); this.say(r.ok ? 'РСА работает. Секунд тридцать — и картинка.' : `Не выходит: ${r.why}.`); }, no: () => this.say('Остаёмся в тишине.') };
-          return 'РСА — это излучение, а мы в радиомолчании. Включаю?';
-        }
-        const r = s.startTask('sar', c.x, c.y, c.fake ? null : c, 'player');
-        if (!r.ok) return `РСА: ${r.why}.`;
-        return `РСА по ${c.id}. Излучаем около ${Math.round(r.task.dur)} секунд.`;
-      }
-      case 'flir': case 'photo': {
-        const c = this.resolveContact(it.ref || p.ref);
-        let type = it.intent === 'flir' ? 'flir' : null;
-        if (!type) {
-          const d = dist(ac.x, ac.y, c.x, c.y);
-          type = d < s.rangeOf('eo') ? 'eo' : 'lorop';
-          const q = G.weather.opticalQuality(ac.x, ac.y, ac.altFt, c.x, c.y);
-          if (q < 0.3) { const r = s.startTask('flir', c.x, c.y, c.fake ? null : c, 'player'); return `Оптика бесполезна — ${G.weather.night() > 0.6 ? 'темно' : 'облака под нами'}. ${r.ok ? 'Снимаю тепловизором.' : `Тепловизор тоже не может: ${r.why}.`}`; }
-        }
-        const r = s.startTask(type, c.x, c.y, c.fake ? null : c, 'player');
-        if (!r.ok) return `${type === 'flir' ? 'Тепловизор' : 'Камера'}: ${r.why}.`;
-        return `${{ eo: 'Оптика', lorop: 'Длиннофокусная камера', flir: 'Тепловизор' }[type]} на ${c.id}.${type !== 'flir' ? ' Открываю люк — на время съёмки заметность выше.' : ''}`;
-      }
-      case 'watch_obj': {
-        const c = this.resolveContact(it.ref || p.ref, false) || (G.mission.truth?.host ? G.intel.get(G.mission.truth.host) : null);
-        if (!c || c.fake) return 'Нечего пока ставить на наблюдение — объект ещё не обнаружен. Подойдём ближе, засечём — поставлю.';
-        s.setWatch(c);
-        const d = dist(ac.x, ac.y, c.x, c.y);
-        if (d > s.rangeOf('lorop') * 0.9 && (this.control.flight === 'ai' || this.autonomy > 0.7)) { ac.orbitAt(c.x, c.y, Math.min(70, s.rangeOf('lorop') * 0.8), 1); return `Ставлю ${c.id} на постоянное наблюдение и встаю в круг на ${Math.round(Math.min(70, s.rangeOf('lorop') * 0.8))} км.`; }
-        return `${c.id} на постоянном наблюдении: камеры и тепловизор будут работать по нему сами.`;
-      }
-      case 'triangulate': case 'analyze': {
-        const ref = it.ref || p.ref;
-        let tr = ref?.track ? s.tracks.find((t) => t.id === ref.track) : null;
-        if (!tr && ref?.contact) tr = G.intel.contacts.find((c) => c.id === ref.contact)?.track;
-        if (!tr) tr = s.focus && s.focus.active ? s.focus : s.mostInteresting();
-        if (!tr) return 'Сейчас нечего пеленговать — активных интересных сигналов нет.';
-        s.focus = tr;
-        if (it.intent === 'analyze') return `Анализатор на ${tr.id}. Сейчас: ${tr.classText}, готовность ${Math.round(tr.progress * 100)}%.`;
-        if (tr.air) return `${tr.id} — воздушная цель, пеленг ${fmtHdg(tr.brg)}. Движется, засечку не построить. Дальность даст ИК-канал.`;
-        const fx = tr.fix;
-        if (fx && fx.ok && fx.errMaj < 1.5) return `${tr.id} уже засечён: ±${fx.errMaj.toFixed(1)} км. Можно подтверждать съёмкой.`;
-        const perp = norm360(tr.brg + (angDiff(ac.hdg, tr.brg) > 0 ? -90 : 90));
-        const pt = fromBearing(ac.x, ac.y, perp, 35);
-        if (this.control.flight === 'ai' || this.autonomy > 0.7) {
-          ac.directTo(pt.x, pt.y, 'БАЗА ПЕЛ.');
-          return `Для засечки нужна база. Ухожу на ${fmtHdg(perp)} на 35 км поперёк пеленга — линии разойдутся.${fx ? ` Сейчас ±${fx.errMaj.toFixed(1)} км.` : ''}`;
-        }
-        return `Нужна база пеленгования: пройди курсом ${fmtHdg(perp)} километров 30–40, поперёк линии пеленга. Или скажи «держи курс» — сделаю сам.`;
-      }
-      case 'mark_decoy': case 'mark_real': {
-        const c = this.resolveContact(it.ref || p.ref, false);
-        if (!c || c.fake) return 'Какой объект отметить? Назови номер, например «Ц-03».';
-        G.intel.mark(c, it.intent === 'mark_decoy' ? 'decoy' : 'real');
-        this.lastContact = c;
-        const sure = c.decoy > 0.5 || c.src.flir;
-        return it.intent === 'mark_decoy' ? `${c.id} помечаю как ложную цель.${sure ? '' : ' Хотя доказательств немного — тепловизор бы подтвердил.'}` : `${c.id} — настоящий объект, понял.`;
-      }
-      case 'orbit': {
-        const c = this.resolveContact(it.ref || p.ref, false);
-        const tgt = c && !c.fake ? c : (G.mission.truth?.host && /баз|аэродр/.test(it.text) ? G.mission.truth.host : null);
-        const st = G.mission.station;
-        if (tgt) { ac.orbitAt(tgt.x, tgt.y, it.dist || 65, 1); return `Встаю в круг вокруг ${tgt.id || 'объекта'}, радиус ${it.dist || 65} км.`; }
-        if (st) { ac.orbitAt(st.x, st.y, 30, 1); return 'Иду в зону барражирования, круг радиусом 30 км.'; }
-        ac.orbitAt(ac.x, ac.y, it.dist || 20, 1);
-        return `Барражирую здесь, круг ${it.dist || 20} км.`;
-      }
-      case 'goto_target': {
-        const a = G.mission.emergency && /экстр|актив/.test(it.text) ? G.mission.emergency : G.mission.aoi;
-        ac.directTo(a.x, a.y, 'ЦЕЛЬ');
-        return `Беру курс на район задания: ${fmtHdg(bearing(ac.x, ac.y, a.x, a.y))}, ${Math.round(dist(ac.x, ac.y, a.x, a.y))} км.`;
-      }
-      case 'alt': {
-        let alt = it.alt;
-        if (!alt) {
-          if (/потол|максим/.test(it.text)) alt = ac.ceilingFt();
-          else if (/(сниз|ниже|опуст|вниз)/.test(it.text)) alt = ac.altFt - 5000;
-          else alt = ac.altFt + 5000;
-        }
-        const ceil = ac.ceilingFt();
-        ap.alt = clamp(alt, 3000, ceil); ap.altLocked = true;
-        if (ap.mode === 'MAN') ap.mode = 'HDG', ap.hdg = ac.hdg;
-        const warn = alt > ceil ? ` Выше ${Math.round(ceil / 1000)} тысяч сейчас не залезем.` : '';
-        const tip = ap.alt < 25000 && isEnemy(ac.x, ac.y) ? ' Внизу мы в зоне всех их ЗРК — осторожно.' : '';
-        return `Занимаю ${Math.round(ap.alt / 100) * 100} футов.${warn}${tip}`;
-      }
-      case 'hdg': {
-        let h = null;
-        const n = it.num;
-        if (/разворот|разверн/.test(it.text) && n == null) h = ac.hdg + 180;
-        else if (/(влево|налево|левее)/.test(it.text)) h = ac.hdg - (n ?? 30);
-        else if (/(вправо|направо|правее)/.test(it.text)) h = ac.hdg + (n ?? 30);
-        else if (n != null) h = n;
-        else if (it.sector) h = it.sector.brg;
-        if (h == null) return 'Какой курс?';
-        ap.mode = 'HDG'; ap.hdg = norm360(h);
-        return `Курс ${fmtHdg(ap.hdg)}.`;
-      }
-      case 'speed': {
-        if (/форсаж|полный газ|максим|газу|разгон/.test(it.text)) { ap.dash = true; return 'Форсаж! Учти — ИК-заметность вырастет в разы, и топливо уйдёт рекой.'; }
-        ap.dash = false;
-        if (/(сбав|медлен|сбрось)/.test(it.text)) { ap.mach = 0.7; return 'Сбавляю до 0,70 Маха.'; }
-        const m = it.text.match(/(\d+)[.,](\d+)/);
-        if (m) { ap.mach = clamp(parseFloat(`${m[1]}.${m[2]}`), 0.5, 0.92); return `Скорость ${ap.mach.toFixed(2)} Маха.`; }
-        ap.mach = 0.8;
-        return 'Крейсерская, 0,80 Маха.';
-      }
-      case 'q_systems': return this.systemsReport();
-      case 'q_fuel': {
-        const f = this.fuelToHome();
-        return `Остаток ${Math.round(f.have / 100) * 100} кг, расход ${(G.sys.fuel.flow * 3.6).toFixed(1)} т/ч. До дома ${Math.round(f.d)} км, нужно около ${Math.round(f.need / 100) * 100} кг. ${f.ok ? `Запас ${Math.round((f.have - f.need) / 100) * 100} кг.` : 'Не хватает!'}`;
-      }
-      case 'q_enemy': return this.enemyEstimate();
-      case 'q_mission': return this.missionReport();
-      case 'q_signal': return this.signalReport();
-      case 'smalltalk': return pickOne(['Всегда пожалуйста.', 'Работаем.', G.weather.night() > 0.6 ? 'Ночь хорошая. Тихая. Пока.' : 'Небо сегодня что надо.', 'Нормально. Кофе бы.']);
-      default: return null;
-    }
-  }
-
-  systemsReport() {
-    const G = this.G, sys = G.sys;
-    if (sys.nominal()) return `Все системы в норме. Питание ${Math.round(sys.power.demand)}/${Math.round(sys.power.supply)} кВт, охлаждение ${Math.round((sys.cool.load / Math.max(1, sys.cool.cap)) * 100)}%. Режим излучения — ${['свободный', 'ограниченный', 'молчание'][sys.emcon]}.`;
-    const c = sys.cautions().slice(0, 5).map((x) => x.text).join(', ');
-    return `Есть замечания: ${c}. Повреждения ${Math.round(sys.damageLevel * 100)}%. ${sys.flightLimits().maxBank < 60 ? `Крен ограничен ${sys.flightLimits().maxBank}°.` : ''}`;
-  }
+  resolveContact(ref, fb = true) { return resolveContact(this, ref, fb); }
 
   enemyEstimate() {
     const G = this.G;
