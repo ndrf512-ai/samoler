@@ -9,3 +9,4 @@ android/*.iml
 *.keystore
 *.jks
 .DS_Store
+shots-1.2/
