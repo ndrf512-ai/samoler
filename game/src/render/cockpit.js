@@ -575,7 +575,7 @@ export class Cockpit {
     // ---------- свет: солнце через окна ----------
     const day = env.day, night = 1 - day;
     // внутри кабины рассеянного света мало: светлые места — только от окон
-    this.amb.intensity = 0.08 + day * 0.1;
+    this.amb.intensity = 0.08 + day * 0.1 + (this.compat ? 0.35 : 0);
     this.hemi.intensity = (0.16 + day * 0.34) * (this.envOk ? 1 : 1.25) + env.flash * 2;
     this.hemi.color.copy(env.skyColor);
     this.sun.intensity = env.sunInt * 1.9;

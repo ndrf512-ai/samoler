@@ -46,7 +46,7 @@ class App {
     this.bindInput();
     this.ambient();
     this.applySettings();
-    this.whiteCheckAt = performance.now() + 5000;
+    this.scheduleWhiteChecks();
     $('loading').classList.add('hidden');
     this.screens.title();
     this.mode = 'title';
@@ -73,6 +73,7 @@ class App {
     // режим совместимости графики: вручную или по самопроверке кадра
     const compat = s.gfx === 'compat' || (s.gfx === 'auto' && s.gfxAutoCompat);
     this.cockpit?.setCompat(compat);
+    this.w3d?.setCompat(compat);
     if (this.renderer) this.renderer.toneMappingExposure = compat ? 0.9 : 1.0;
   }
 
@@ -189,7 +190,7 @@ class App {
     this.w3d.setAircraft(G);
     this.cockpit.setSeat(c.playerRole);
     this.cockpit.recenter();
-    this.whiteCheckAt = performance.now() + 6000;
+    this.scheduleWhiteChecks();
     this.screens.hide();
     this.hud.start(G);
     this.mode = 'flight';
@@ -267,10 +268,16 @@ class App {
 
   // Самопроверка: если кадр почти целиком белый — на этом телефоне сложное
   // освещение рисуется неправильно; включаем режим совместимости.
+  // проверяем несколько раз в первые полминуты: при запуске, в штабе, на полосе, в наборе
+  scheduleWhiteChecks() {
+    const now = performance.now();
+    this.whiteChecks = [2500, 6000, 12000, 20000, 32000].map((d) => now + d);
+    this.whiteCheckAt = this.whiteChecks.shift();
+  }
   whiteCheck() {
-    this.whiteCheckAt = null;
+    this.whiteCheckAt = this.whiteChecks?.length ? this.whiteChecks.shift() : null;
     const s = this.settings;
-    if (s.gfx !== 'auto') return;
+    if (s.gfx !== 'auto' || this.cockpit.view !== 'in') return;
     try {
       const gl = this.renderer.getContext();
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
@@ -282,10 +289,13 @@ class App {
         if (Math.min(px[0], px[1], px[2]) > 228) white++;
       }
       this.lastWhite = white / n;
-      if (white / n > 0.7 && !s.gfxAutoCompat) {
+      if (white / n > 0.6 && !s.gfxAutoCompat) {
         s.gfxAutoCompat = true;
         this.applySettings();
         this.G?.comms.system('Графика переключена в режим совместимости: картинка рисовалась засвеченной. Вернуть — «Настройки → Графика».');
+      } else if (white / n > 0.6 && s.gfxAutoCompat && !this.whiteWarned) {
+        this.whiteWarned = true;
+        this.G?.comms.system('Картинка всё ещё засвечена даже в режиме совместимости. Пришлите, пожалуйста, скриншот разработчику.');
       }
     } catch (e) { /* нет доступа к пикселям — пропускаем */ }
   }

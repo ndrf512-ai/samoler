@@ -280,7 +280,7 @@ export class Screens {
       const v = b.dataset.v;
       s[b.dataset.k] = v === 'true' ? true : v === 'false' ? false : isNaN(+v) ? v : +v;
       if (b.dataset.k === 'gfx' && v === 'auto') s.gfxAutoCompat = false; // перепроверить заново
-      if (b.dataset.k === 'gfx') this.app.whiteCheckAt = performance.now() + 3000;
+      if (b.dataset.k === 'gfx') this.app.scheduleWhiteChecks();
       this.app.applySettings();
       this.settings(back);
     }));

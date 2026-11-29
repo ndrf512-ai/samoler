@@ -149,8 +149,9 @@ void main(){
     float st = hash(cell);
     vec3 f = fract(sp) - 0.5;
     float tw = 0.75 + 0.25 * sin(time * 3.0 + st * 60.0);
-    float star = smoothstep(0.985, 1.0, st) * smoothstep(0.42, 0.0, length(f)) * tw;
-    float mw = exp(-pow(dot(d, normalize(vec3(0.3,0.5,-0.8))) * 5.0, 2.0)) * (0.5 + 0.5 * hash(floor(d*60.0)));
+    float star = smoothstep(0.985, 1.0, st) * (1.0 - smoothstep(0.0, 0.42, length(f))) * tw;
+    float mwx = dot(d, normalize(vec3(0.3,0.5,-0.8))) * 5.0;
+    float mw = exp(-mwx * mwx) * (0.5 + 0.5 * hash(floor(d*60.0)));
     col += night * (vec3(0.9,0.95,1.0) * star * 1.6 + vec3(0.10,0.11,0.16) * mw * 0.35) * (1.0 - overcast*0.5) * smoothstep(-0.02, 0.15, h);
     // луна
     float md = dot(d, moonDir);
@@ -158,7 +159,7 @@ void main(){
     col += night * vec3(0.25,0.28,0.35) * pow(max(md,0.0), 60.0) * 0.4 * moonPhase;
   }
   // ниже горизонта — дымка
-  col = mix(col, mix(nC, hor * 0.85, day) + twC * twi * 0.3, smoothstep(0.02, -0.12, h));
+  col = mix(col, mix(nC, hor * 0.85, day) + twC * twi * 0.3, 1.0 - smoothstep(-0.12, 0.02, h));
   col += vec3(0.55,0.6,0.9) * flash;
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -329,6 +330,7 @@ export class World3D {
     const terr = new THREE.Mesh(tg, tmat);
     terr.position.set((EX.x0 + EX.x1) / 2, 0, -(EX.y0 + EX.y1) / 2);
     this.scene.add(terr);
+    this.terr = terr;
     // окрестное море/суша за пределами карты
     const far = new THREE.Mesh(new THREE.RingGeometry(700, 2200, 48, 1), new THREE.ShaderMaterial({
       vertexShader: TERR_VS, fragmentShader: TERR_FS.replace('vec3 c = texture2D(map, vUv).rgb;', 'vec3 c = vec3(0.09,0.12,0.13);'),
@@ -337,6 +339,7 @@ export class World3D {
     far.rotation.x = -Math.PI / 2;
     far.position.set(320, -0.05, -240);
     this.scene.add(far);
+    this.far = far;
     // огни городов
     const lg = new THREE.BufferGeometry();
     const pos = new Float32Array(world.lights.length * 3), col = new Float32Array(world.lights.length * 3);
@@ -394,6 +397,43 @@ export class World3D {
       this.scene.add(group);
       this.stormGroups.push({ group, s, mats });
     }
+  }
+
+  // Режим совместимости: небо, земля и дымка — простыми материалами без своих шейдеров
+  // (для телефонов, где они рисуются неправильно). Облачный слой скрыт.
+  setCompat(on) {
+    on = !!on;
+    if (this.compat === on) return;
+    this.compat = on;
+    if (on) {
+      this.orig = { sky: this.sky.material, terr: this.terr.material, far: this.far.material };
+      const g = this.sky.geometry;
+      if (!g.attributes.color) g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3));
+      this.sky.material = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, depthWrite: false });
+      this.terr.material = new THREE.MeshBasicMaterial({ map: this.orig.terr.uniforms.map.value });
+      this.far.material = new THREE.MeshBasicMaterial({ color: 0x0f1518 });
+      this.deck.visible = false;
+      this.skyT = 0;
+    } else if (this.orig) {
+      this.sky.material = this.orig.sky; this.terr.material = this.orig.terr; this.far.material = this.orig.far;
+      this.deck.visible = true;
+    }
+  }
+  compatUpdate(day, twi, dt) {
+    this.skyT = (this.skyT || 0) - dt;
+    if (this.skyT > 0) return;
+    this.skyT = 1;
+    const pos = this.sky.geometry.attributes.position, col = this.sky.geometry.attributes.color;
+    const zen = [lerp(0.01, 0.12, day) + twi * 0.05, lerp(0.015, 0.26, day) + twi * 0.04, lerp(0.04, 0.6, day) + twi * 0.12];
+    const hor = [lerp(0.03, 0.5, day) + twi * 0.6, lerp(0.04, 0.62, day) + twi * 0.25, lerp(0.09, 0.8, day) + twi * 0.05];
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i) / 2000;
+      const k = Math.pow(1 - Math.max(0, y), 4);
+      col.setXYZ(i, lerp(zen[0], hor[0], k), lerp(zen[1], hor[1], k), lerp(zen[2], hor[2], k));
+    }
+    col.needsUpdate = true;
+    const t = 0.25 + day * 0.75;
+    this.terr.material.color.setRGB(t, t, t);
   }
 
   setAircraft(G) {
@@ -458,6 +498,7 @@ export class World3D {
     this.u.fogB.value.setRGB(lerp(0.015, 0.33, day) + twi * 0.1, lerp(0.02, 0.43, day) + twi * 0.08, lerp(0.05, 0.62, day) + twi * 0.14);
     this.u.fogK.value = 0.0011 + 0.0011 * (1 - this.u.alt.value);
     this.u.shadowSide.value = twi * 0.6;
+    if (this.compat) this.compatUpdate(day, twi, dtReal);
     // вспышки молний
     let flash = 0;
     for (const l of w.lightning) {
