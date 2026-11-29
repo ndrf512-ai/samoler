@@ -158,10 +158,11 @@ export class Cockpit {
   setQuality(q) {
     this.quality = q;
     if (q === 'low' && this.scene.environment) { this.scene.environment = null; }
-    this.envOk = q !== 'low' && this._envSupported !== false && !this.compat;
+    // тени и отражения окружения — самое тяжёлое для видеочипа телефона: только на «Высоко»
+    this.envOk = q === 'high' && this._envSupported !== false && !this.compat;
     if (!this.envOk && this.scene.environment) this.scene.environment = null;
     const r = this.renderer;
-    const shadows = q !== 'low' && !this.compat;
+    const shadows = q === 'high' && !this.compat;
     r.shadowMap.enabled = shadows;
     r.shadowMap.type = THREE.PCFShadowMap;
     r.shadowMap.autoUpdate = false;

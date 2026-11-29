@@ -16,7 +16,10 @@ const $ = (id) => document.getElementById(id);
 
 class App {
   constructor() {
-    this.settings = Object.assign({ voice: true, radioVoice: false, volume: 0.7, quality: 'mid', mfd: 1, flood: 0.5, gfx: 'auto', gfxAutoCompat: false }, Store.loadSettings());
+    this.settings = Object.assign({ voice: true, radioVoice: false, volume: 0.7, quality: 'mid', mfd: 1, flood: 0.5, gfx: 'auto', gfxAutoCompat: false, gfxLost: 0 }, Store.loadSettings());
+    // графика уже падала на этом телефоне — сразу безопасный режим
+    this.safe = this.settings.gfx !== 'full' && this.settings.gfxLost > 0;
+    if (this.safe) { this.settings.gfxAutoCompat = true; if (this.settings.gfxLost > 1) this.settings.quality = 'low'; }
     this.audio = new Audio();
     this.voice = new Voice();
     this.mode = 'boot';
@@ -26,7 +29,10 @@ class App {
     $('ld-sub').textContent = 'запуск графики…';
     await new Promise((r) => setTimeout(r, 30));
     const canvas = $('gl');
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.settings.quality !== 'low', powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.settings.quality !== 'low' && !this.safe, powerPreference: this.safe ? 'default' : 'high-performance' });
+    // Видеочип телефона может сбросить графику (потеря WebGL-контекста): холст становится
+    // белым, а интерфейс продолжает работать. Перезапускаемся в безопасном режиме.
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.onGpuLost(); }, false);
     this.renderer.autoClear = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -46,6 +52,13 @@ class App {
     this.bindInput();
     this.ambient();
     this.applySettings();
+    // шейдеры компилируем заранее, пока виден экран загрузки: долгая компиляция десятков
+    // программ в одном кадре — частая причина сброса графики на телефонах
+    $('ld-sub').textContent = this.safe ? 'безопасный режим графики: подготовка…' : 'подготовка графики…';
+    try {
+      this.cockpit.update(this.ambientG, 0.016, this.envLight(this.ambientG, new THREE.Quaternion()));
+      if (this.renderer.compileAsync) { await this.renderer.compileAsync(this.cockpit.scene, this.cockpit.camera); await this.renderer.compileAsync(this.w3d.scene, this.w3d.camera); }
+    } catch (e) { /* не критично */ }
     this.scheduleWhiteChecks();
     $('loading').classList.add('hidden');
     this.screens.title();
@@ -67,7 +80,7 @@ class App {
     this.voice.enabled = !!s.voice;
     this.audio.setVolume(s.volume);
     const dpr = window.devicePixelRatio || 1;
-    this.pr = s.quality === 'low' ? 0.85 : s.quality === 'mid' ? Math.min(dpr, 1.35) : Math.min(dpr, 2);
+    this.pr = this.safe ? Math.min(dpr, 1) * 0.85 : s.quality === 'low' ? 0.85 : s.quality === 'mid' ? Math.min(dpr, 1.35) : Math.min(dpr, 2);
     if (this.renderer) { this.renderer.setPixelRatio(this.pr); this.resize(); }
     this.cockpit?.setQuality(s.quality);
     // режим совместимости графики: вручную или по самопроверке кадра
@@ -268,6 +281,23 @@ class App {
 
   // Самопроверка: если кадр почти целиком белый — на этом телефоне сложное
   // освещение рисуется неправильно; включаем режим совместимости.
+  // Потеря графики: запоминаем, сообщаем и перезапускаемся в безопасном режиме.
+  // Карьера сохранена, начатый вылет придётся начать заново.
+  onGpuLost() {
+    if (this.gpuLost) return;
+    this.gpuLost = true;
+    const s = this.settings;
+    s.gfxLost = (s.gfxLost || 0) + 1;
+    s.gfxAutoCompat = true;
+    Store.saveSettings(s);
+    try { this.voice?.stop(); } catch (e) { /* ignore */ }
+    if (this.G) this.G.paused = true;
+    const l = $('loading');
+    l.classList.remove('hidden');
+    $('ld-sub').textContent = s.gfxLost > 1 ? 'Видеочип телефона снова сбросил графику. Перезапуск с минимальной нагрузкой…' : 'Видеочип телефона сбросил графику. Перезапуск в безопасном режиме…';
+    setTimeout(() => location.reload(), 1800);
+  }
+
   // проверяем несколько раз в первые полминуты: при запуске, в штабе, на полосе, в наборе
   scheduleWhiteChecks() {
     const now = performance.now();
@@ -280,6 +310,7 @@ class App {
     if (s.gfx !== 'auto' || this.cockpit.view !== 'in') return;
     try {
       const gl = this.renderer.getContext();
+      if (gl.isContextLost()) { this.onGpuLost(); return; }
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
       const px = new Uint8Array(4);
       let white = 0, n = 0;
