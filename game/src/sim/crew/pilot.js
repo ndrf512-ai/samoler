@@ -3,16 +3,11 @@
 // Он же даёт экипажу информацию: «меняю курс», «набираю», «входим в болтанку» —
 // для разведчика это новая геометрия и новые помехи, для оператора — новый ракурс угроз.
 import { clamp, dist, bearing, angDiff, norm360, fromBearing, rnd, pickOne, plural, fmtHdg, fmtDur } from '../../core/util.js';
-import { borderY, isEnemy, HOME } from '../../world/world.js';
+import { borderY, isEnemy, HOME, FIELDS } from '../../world/world.js';
 import { LEVELS } from '../airframe.js';
 import { Member } from './members.js';
 
-export const ALTERNATES = [
-  { name: 'Заря-Северный', x: 100, y: 62 },
-  { name: 'Берёзов-2', x: 252, y: 72 },
-  { name: 'Каменск', x: 418, y: 58 },
-  { name: 'Светлогорск', x: 556, y: 88 },
-];
+export const ALTERNATES = FIELDS;
 
 export class PilotAgent extends Member {
   constructor(crew, isPlayer) {
@@ -44,7 +39,7 @@ export class PilotAgent extends Member {
     pic.on('own.altStart', (f) => {
       if (this.isPlayer || this._quietAlt > G.t) return;
       const to = Math.round(f.data.to / 1000);
-      this.say(f.data.up ? `Набираю ${to} тысяч.` : `Снижаюсь до ${to} тысяч.`, 1);
+      this.say(f.data.up ? `Набираю ${to} ${plural(to, 'тысячу', 'тысячи', 'тысяч')}.` : `Снижаюсь до ${to} ${plural(to, 'тысячи', 'тысяч', 'тысяч')}.`, 1);
     });
     pic.on('own.turbOn', (f) => {
       if (G.weather.storms.some((s) => dist(G.ac.x, G.ac.y, s.x, s.y) < s.r * 1.3)) this.say('Болтает — край грозы. Держитесь.', 1);
@@ -163,7 +158,13 @@ export class PilotAgent extends Member {
     const bankWant = clamp(angDiff(ac.hdg, desHdg) * 1.2, -Math.min(20, lim.maxBank), Math.min(20, lim.maxBank));
     ac.manual.roll = clamp((bankWant - ac.bank) / Math.max(10, lim.maxBank) * 1.4 + bankWant / Math.max(10, lim.maxBank) * 0.6, -1, 1);
     const altTgt = Math.min(ac.ap.alt, ac.ceilingFt() - 1000);
-    ac.manual.pitch = clamp((altTgt - ac.altFt) / 6000 - ac.vsFpm / 9000, -0.6, 0.6);
+    // без защиты ЭДСУ пилот бережёт повреждённое крыло: ручку по тангажу двигает плавно
+    let pWant = clamp((altTgt - ac.altFt) / 6000 - ac.vsFpm / 9000, -0.6, 0.6);
+    // крен вышел за безопасный — сначала разгрузить крыло, высота потом
+    if (1 / Math.cos(Math.min(85, Math.abs(ac.bank)) * Math.PI / 180) > lim.maxG * 0.92) pWant = Math.min(pWant, -0.2);
+    else if (Math.abs(ac.bank) > Math.min(20, lim.maxBank) + 12) pWant = Math.max(pWant, 0.15); // держать вираж, не терять высоту
+    const pRate = lim.law === 'DIRECT' ? 0.06 : 0.25;
+    ac.manual.pitch += clamp(pWant - ac.manual.pitch, -pRate * dt, pRate * dt);
     if (!lim.atOk) ac.manualThrottle = clamp(0.85 + (0.78 - ac.mach) * 2, 0.4, 1);
     if (!this.isPlayer) this.setActivity('Ручное пилотирование', 'flight', 'out', 'stick');
   }

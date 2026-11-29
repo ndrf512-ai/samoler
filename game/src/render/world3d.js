@@ -2,7 +2,7 @@
 // облачный слой, грозовые очаги с молниями, самолёты, ракеты, ловушки.
 // Единицы: км. three: x = восток, -z = север, y = высота.
 import * as THREE from 'three';
-import { W, H, height, landType, isSea, borderY, coastX } from '../world/world.js';
+import { W, H, height, landType, isSea, borderY, coastX, FIELDS } from '../world/world.js';
 import { DEG, clamp, fbm, lerp, FT2KM, makeRng } from '../core/util.js';
 
 const EX = { x0: -200, x1: 840, y0: -200, y1: 680 }; // охват рельефа, км
@@ -204,7 +204,7 @@ void main(){
   if (dens < 0.01) discard;
   float lit = clamp(sunDir.y*1.4 + 0.15, 0.0, 1.0);
   float edge = fbm(p*6.0);
-  vec3 top = mix(vec3(0.13,0.15,0.22), vec3(0.97,0.97,0.99), clamp(sunDir.y*3.0+0.2,0.0,1.0));
+  vec3 top = mix(vec3(0.13,0.15,0.22), vec3(0.84,0.85,0.88), clamp(sunDir.y*3.0+0.2,0.0,1.0));
   vec3 c = top * (0.6 + 0.4 * edge) * (0.48 + sunCol * lit * 0.95);
   c = mix(c, c * vec3(1.0,0.75,0.6), shadowSide);
   c += vec3(0.5,0.55,0.8) * flash * 0.5;
@@ -217,6 +217,91 @@ void main(){
 const CLOUD_VS = `
 varying vec3 vW;
 void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+
+
+// ---------- свои аэродромы: полоса с разметкой, рулёжка, перрон, ангары, огни ----------
+function runwayTexture() {
+  const w = 128, h = 2048;
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const c = cv.getContext('2d');
+  c.fillStyle = '#2c2e30'; c.fillRect(0, 0, w, h);
+  for (let i = 0; i < 2600; i++) { c.fillStyle = `rgba(${Math.random() < 0.5 ? '0,0,0' : '255,255,255'},${Math.random() * 0.06})`; c.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 6, 1 + Math.random() * 10); }
+  // следы шин в зоне касания
+  for (const y0 of [h * 0.08, h * 0.86]) for (let i = 0; i < 40; i++) { c.fillStyle = 'rgba(0,0,0,0.25)'; c.fillRect(w * 0.35 + Math.random() * w * 0.3, y0 + Math.random() * h * 0.06, 2, 20 + Math.random() * 40); }
+  c.fillStyle = '#d8d8d0';
+  c.fillRect(3, 0, 3, h); c.fillRect(w - 6, 0, 3, h); // кромки
+  for (let y = 120; y < h - 120; y += 34) c.fillRect(w / 2 - 1.5, y, 3, 18); // осевая
+  for (const end of [0, 1]) {
+    const y0 = end ? h - 40 : 10;
+    for (let i = 0; i < 8; i++) c.fillRect(10 + i * 14 + (i > 3 ? 6 : 0), y0, 8, 30); // «зебра» торца
+    const y1 = end ? h - 200 : 150;
+    c.fillRect(w * 0.25, y1, 12, 40); c.fillRect(w * 0.75 - 12, y1, 12, 40); // знаки зоны приземления
+  }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return t;
+}
+function grassTexture() {
+  const s = 256;
+  const cv = document.createElement('canvas'); cv.width = cv.height = s;
+  const c = cv.getContext('2d');
+  c.fillStyle = '#5c6638'; c.fillRect(0, 0, s, s);
+  for (let i = 0; i < 3000; i++) { const g = 80 + Math.random() * 50; c.fillStyle = `rgba(${g * 0.75 | 0},${g | 0},${g * 0.45 | 0},${0.25 + Math.random() * 0.3})`; c.fillRect(Math.random() * s, Math.random() * s, 2 + Math.random() * 5, 2 + Math.random() * 5); }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(30, 30); t.anisotropy = 8;
+  return t;
+}
+function edgeFade() {
+  const s = 128;
+  const cv = document.createElement('canvas'); cv.width = cv.height = s;
+  const c = cv.getContext('2d');
+  const g = c.createRadialGradient(s / 2, s / 2, s * 0.25, s / 2, s / 2, s / 2);
+  g.addColorStop(0, '#fff'); g.addColorStop(1, '#000');
+  c.fillStyle = g; c.fillRect(0, 0, s, s);
+  return new THREE.CanvasTexture(cv);
+}
+
+export function buildAirfields(scene, fields) {
+  const out = [];
+  const rwyTex = runwayTexture(), grass = grassTexture(), fade = edgeFade();
+  const grassM = new THREE.MeshBasicMaterial({ map: grass, alphaMap: fade, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const rwyM = new THREE.MeshBasicMaterial({ map: rwyTex, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  const taxiM = new THREE.MeshBasicMaterial({ color: 0x3a3c3e, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+  const bldM = new THREE.MeshBasicMaterial({ color: 0x55595c });
+  const roofM = new THREE.MeshBasicMaterial({ color: 0x3d4245 });
+  const mats = [grassM, rwyM, taxiM, bldM, roofM];
+  for (const f of fields) {
+    const g = new THREE.Group();
+    g.position.set(f.x, 0, -f.y);
+    g.rotation.y = -f.rwy * DEG;
+    const flat = (w, l, m, y, x = 0, z = 0) => { const p = new THREE.Mesh(new THREE.PlaneGeometry(w, l), m); p.rotation.x = -Math.PI / 2; p.position.set(x, y, z); g.add(p); return p; };
+    const patch = flat(7, 7, grassM, 0.0002); patch.renderOrder = 1;
+    flat(0.06, 3.6, rwyM, 0.0006);
+    flat(0.023, 3.4, taxiM, 0.0005, 0.22, 0);
+    for (const z of [-1.5, 0, 1.5]) flat(0.2, 0.02, taxiM, 0.0005, 0.11, z);
+    flat(0.35, 0.5, taxiM, 0.0005, 0.48, 0.3); // перрон
+    // ангары-арки и вышка
+    for (let i = 0; i < 4; i++) {
+      const hg = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.05, 10, 1, false, 0, Math.PI), roofM);
+      hg.rotation.set(Math.PI / 2, 0, Math.PI / 2); hg.position.set(0.72, 0, -0.1 + i * 0.12); g.add(hg);
+    }
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.03, 0.012), bldM); tower.position.set(0.5, 0.015, -0.25); g.add(tower);
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.008, 0.018), roofM); cab.position.set(0.5, 0.034, -0.25); g.add(cab);
+    // огни: кромки (белые), торцы (зелёные/красные), подход
+    const pos = [], col = [];
+    const L = (x, z, r, gg, b) => { pos.push(x, 0.001, z); col.push(r, gg, b); };
+    for (let z = -1.8; z <= 1.8; z += 0.06) { L(-0.032, z, 1, 0.95, 0.8); L(0.032, z, 1, 0.95, 0.8); }
+    for (let x = -0.03; x <= 0.03; x += 0.01) { L(x, 1.8, 0.2, 1, 0.4); L(x, -1.8, 1, 0.2, 0.15); }
+    for (let z = 1.86; z < 2.7; z += 0.06) L(0, z, 1, 0.9, 0.7);
+    for (let z = -1.7; z <= 1.7; z += 0.1) L(0.22, z, 0.3, 0.6, 1);
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    lg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    const lm = new THREE.PointsMaterial({ size: 3, sizeAttenuation: false, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 });
+    g.add(new THREE.Points(lg, lm));
+    scene.add(g);
+    out.push({ f, g, lm });
+  }
+  return { list: out, mats };
+}
 
 export class World3D {
   constructor(renderer, world) {
@@ -312,6 +397,7 @@ export class World3D {
   }
 
   setAircraft(G) {
+    if (!this.fields) this.fields = buildAirfields(this.scene, FIELDS);
     this.G = G;
     this.buildStorms(G.weather);
     for (const [, o] of this.planes) this.scene.remove(o.g);
@@ -367,9 +453,10 @@ export class World3D {
     // туман: со стороны солнца теплее
     const day = clamp(e * 3 + 0.3, 0, 1);
     const twi = 1 - clamp(Math.abs(e + 0.02) / 0.3, 0, 1);
-    this.u.fogA.value.setRGB(lerp(0.02, 0.62, day) + twi * 0.55, lerp(0.025, 0.7, day) + twi * 0.22, lerp(0.06, 0.85, day) + twi * 0.02);
-    this.u.fogB.value.setRGB(lerp(0.015, 0.55, day) + twi * 0.12, lerp(0.02, 0.66, day) + twi * 0.1, lerp(0.05, 0.84, day) + twi * 0.16);
-    this.u.fogK.value = 0.0016 + 0.0016 * (1 - this.u.alt.value);
+    // дымка — голубая, а не белая, и прозрачнее: земля сохраняет цвет до горизонта
+    this.u.fogA.value.setRGB(lerp(0.02, 0.4, day) + twi * 0.45, lerp(0.025, 0.5, day) + twi * 0.18, lerp(0.06, 0.68, day) + twi * 0.02);
+    this.u.fogB.value.setRGB(lerp(0.015, 0.33, day) + twi * 0.1, lerp(0.02, 0.43, day) + twi * 0.08, lerp(0.05, 0.62, day) + twi * 0.14);
+    this.u.fogK.value = 0.0011 + 0.0011 * (1 - this.u.alt.value);
     this.u.shadowSide.value = twi * 0.6;
     // вспышки молний
     let flash = 0;
@@ -383,6 +470,23 @@ export class World3D {
     cam.getWorldPosition(this.u.camPos.value);
     this.sky.position.copy(this.u.camPos.value);
     this.deck.position.set(ac.x, w.deckAlt, -ac.y);
+    // аэродромы: видны вблизи и низко; ночью — огни полосы
+    if (this.fields) {
+      const low = ac.altFt < 14000;
+      const k = clamp(0.25 + day * 0.85, 0.2, 1);
+      for (const m of this.fields.mats) m.color.setRGB(k, k, k);
+      this.fields.mats[2].color.setRGB(0.23 * k, 0.235 * k, 0.24 * k);
+      this.fields.mats[3].color.setRGB(0.33 * k, 0.35 * k, 0.36 * k);
+      this.fields.mats[4].color.setRGB(0.24 * k, 0.26 * k, 0.27 * k);
+      for (const a of this.fields.list) {
+        const near = Math.hypot(a.f.x - ac.x, a.f.y - ac.y) < 45;
+        a.g.visible = low && near;
+        a.lm.opacity = clamp(1 - day * 1.3, 0, 1);
+      }
+    }
+    // ближняя плоскость отсечения: у земли — метры, в полёте — десяток метров
+    const near = ac.altFt < 3000 ? 0.0015 : 0.01;
+    if (cam.near !== near) { cam.near = near; cam.updateProjectionMatrix(); }
     this.lightsMat.opacity = clamp(night * 1.2, 0, 1);
     this.lightsMat.size = 2.8 + 2.0 * (1 - clamp(ac.altFt / 70000, 0, 1));
     // солнечный блик

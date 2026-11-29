@@ -134,8 +134,9 @@ export class Picture {
       }
     }
     this.observeAir();
-    // свой самолёт: манёвры, высота, болтанка
+    // свой самолёт: манёвры, высота, болтанка (на взлёте не отслеживаем)
     const o = this.own;
+    if (ac.phase !== 'cruise') { o.hdgRef = null; return; }
     if (o.hdgRef == null) { o.hdgRef = ac.hdg; o.altRef = ac.altFt; }
     const dh = Math.abs(angDiff(o.hdgRef, ac.hdg));
     if (!o.turning && dh > 12 && Math.abs(ac.bank) > 6) { o.turning = true; o.turnFrom = o.hdgRef; o.turnT = G.t; this.post('own.turn', { from: o.hdgRef }); }

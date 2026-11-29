@@ -24,12 +24,16 @@ const BTN = { pilot: 'Занять кресло пилота', recon: 'Заня�
   await page.click('text=На взлёт');
   await page.waitForTimeout(3500);
   const look = async (yaw, pitch, name, wait = 1600) => { await page.evaluate(([y, p]) => { const c = window.__app.cockpit; c.lookAt(y, p); c.yaw = y; c.pitch = p; }, [yaw, pitch]); await page.waitForTimeout(wait); await page.screenshot({ path: `${OUT}/${name}.png` }); };
-  const fwdP = seat === 'pilot' ? -0.2 : -0.32;
+  // тандем: у каждого окна с обеих сторон; пилот оглядывается на экипаж, задние смотрят вперёд через него
+  const fwdP = -0.2, side = 1;
+  // сначала дождаться отрыва — осмотр в наборе высоты
+  await page.evaluate(() => { const G = window.__app.G; G.decisions.slice().forEach((d) => G.resolveDecision(d, 0)); if (G.ac.to?.stage === 'hold') G.ac.releaseBrakes(); G.timeScale = 8; });
+  await page.waitForFunction(() => window.__app.G.ac.phase === 'cruise', null, { timeout: 180000 });
+  await page.evaluate(() => { const G = window.__app.G; G.timeScale = 1; G.ac.altFt = 31000; G.ac.ap.alt = 31000; });
   await look(0, fwdP, `02_${seat}_fwd`);
-  const side = seat === 'combat' ? -1 : 1; // окно — со своей стороны
-  await look(side * 1.35, -0.25, `03_${seat}_window_wing`);
-  await look(-side * 1.1, -0.2, `04_${seat}_crewmate`);
-  await look(seat === 'pilot' ? 2.7 : 0.4, seat === 'pilot' ? -0.25 : -0.1, `05_${seat}_crew_view`);
+  await look(1.35, -0.3, `03_${seat}_window_left`);
+  await look(-1.35, -0.3, `04_${seat}_window_right`);
+  await look(seat === 'pilot' ? 2.75 : 0, seat === 'pilot' ? -0.2 : -0.15, `05_${seat}_crew_view`);
   await look(0, -0.7, `06_${seat}_panel`);
   // закат: солнце сбоку — пятна света через окна
   await page.evaluate(() => { const G = window.__app.G; G.weather.clock = 17.6; G.ac.hdg = 20; window.__app.cockpit.envT = 0; });

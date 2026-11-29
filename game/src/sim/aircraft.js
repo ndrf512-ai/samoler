@@ -12,6 +12,11 @@ export function soundSpeedKmS(altFt) {
 
 const lp = (v, target, tau, dt) => v + (target - v) * (1 - Math.exp(-dt / Math.max(0.001, tau)));
 
+// Высота глаз экипажа над полосой, когда самолёт стоит на шасси (футы)
+export const GROUND_FT = 17;
+// Скорости взлёта, м/с: подъём носа и отрыв
+const VR = 78, VLOF = 85;
+
 export class Aircraft {
   constructor(G, opt = {}) {
     this.G = G;
@@ -77,8 +82,67 @@ export class Aircraft {
     return (v * v) / (9.81 * Math.tan(bankDeg * DEG)) / 1000;
   }
 
+  // ---------- взлёт: тормоза, разбег, подъём носа, отрыв, уборка шасси, начальный набор ----------
+  startTakeoff(rwyHdg) {
+    this.phase = 'takeoff';
+    this.to = { stage: 'hold', v: 0, t: 0, rwyHdg, called: {} };
+    this.hdg = rwyHdg; this.track = rwyHdg; this.altFt = GROUND_FT; this.mach = 0; this.vsFpm = 0; this.vsCmdF = 0;
+    this.bank = 0; this.p = 0; this.pitch = -0.4; this.gearDown = true;
+    this.throttle = 0.32; this.manualThrottle = 0.32;
+    this.ap.mode = 'TO'; this.ap.alt = 31000; this.ap.at = true; this.ap.hdg = rwyHdg;
+  }
+  releaseBrakes() {
+    if (this.to?.stage !== 'hold') return false;
+    this.to.stage = 'roll';
+    this.G.bus.emit('toCall', { e: 'roll' });
+    return true;
+  }
+  updateTakeoff(dt) {
+    const G = this.G, sys = G.sys, T = this.to;
+    T.t += dt;
+    const call = (e) => { if (!T.called[e]) { T.called[e] = true; G.bus.emit('toCall', { e }); } };
+    this.throttle = approach(this.throttle, T.stage === 'hold' ? 0.45 : 1.0, dt * (T.stage === 'hold' ? 0.1 : 0.3));
+    const runN1 = sys.eng.filter((e) => e.run).map((e) => e.n1);
+    const n1 = runN1.length ? runN1.reduce((a, b) => a + b, 0) / runN1.length : 0;
+    const thrEff = clamp((n1 - 58) / 34, 0, 1.15) * (runN1.length / 2);
+    if (T.stage !== 'hold') T.v = Math.max(0, T.v + (2.7 * thrEff - 0.00011 * T.v * T.v - (T.stage === 'air' ? 0.0 : 0.15)) * dt);
+    if (T.v > 51) call('100');
+    if (T.stage === 'roll' && T.v >= VR) { T.stage = 'rotate'; call('vr'); }
+    if (T.stage === 'rotate') {
+      this.pitch = approach(this.pitch, 9, dt * 2.6);
+      if (T.v >= VLOF && this.pitch > 7) { T.stage = 'air'; call('liftoff'); }
+    } else if (T.stage !== 'air') this.pitch = approach(this.pitch, -0.4, dt);
+    if (T.stage === 'air') {
+      this.vsFpm = approach(this.vsFpm, 2600, dt * 500);
+      this.pitch = approach(this.pitch, 10, dt * 1.2);
+      this.altFt += (this.vsFpm / 60) * dt;
+      if (this.altFt > GROUND_FT + 350 && this.gearDown) { this.gearDown = false; call('gearup'); }
+      if (this.altFt > 1600) {
+        this.phase = 'cruise';
+        this.ap.mode = this.currentWp() ? 'NAV' : 'HDG'; this.ap.hdg = this.hdg; this.ap.mach = 0.8; this.ap.alt = 31000;
+        this.vsCmdF = this.vsFpm; this.mach = Math.max(0.3, T.v / 340);
+        this.to = null;
+        call('done');
+        return;
+      }
+    }
+    this.mach = T.v / 340;
+    // лёгкое покачивание на стыках плит полосы и в воздухе у земли
+    const bump = T.stage === 'air' ? 0 : Math.sin(this.distFlown * 2400) * 0.0006 * T.v;
+    this.gload = 1 + bump + (T.stage === 'rotate' ? 0.12 : 0);
+    this.gloadF = lp(this.gloadF, this.gload, 0.15, dt);
+    this.turb = approach(this.turb, T.stage === 'air' ? 0.06 : clamp(T.v / 400, 0, 0.12), dt);
+    this.stick.x = 0; this.stick.y = T.stage === 'rotate' ? 0.55 : T.stage === 'air' ? 0.25 : 0;
+    this.surf.elevL = this.surf.elevR = this.stick.y * 0.5;
+    const v = T.v / 1000;
+    this.x += Math.sin(this.hdg * DEG) * v * dt; this.y += Math.cos(this.hdg * DEG) * v * dt;
+    this.gs = v; this.track = this.hdg;
+    this.distFlown += v * dt;
+  }
+
   update(dt) {
     if (this.phase === 'landed' || this.phase === 'lost') return;
+    if (this.phase === 'takeoff') { this.updateTakeoff(dt); return; }
     const G = this.G, sys = G.sys;
     const lim = sys.flightLimits();
     const ap = this.ap;
@@ -205,13 +269,19 @@ export class Aircraft {
     const climbPower = clamp((ceil - this.altFt) / 8000 + 0.2, 0.1, 1);
     vsCmd = clamp(vsCmd, -9000 * lim.pitchAuth, 6000 * climbPower * lim.pitchAuth);
     // ограничитель перегрузки ЭДСУ: темп изменения вертикальной скорости по запасу «g»
-    const gTurn = 1 / Math.cos(this.bank * DEG);
+    // в ручном режиме перегрузку в крене создаёт пилот: не тянет ручку — самолёт не
+    // «держит» вираж, а теряет высоту (крыло разгружено)
+    const gLevel = 1 / Math.cos(this.bank * DEG);
+    const load = man ? clamp(0.5 + this.manual.pitch * 1.2, 0.1, 1) : 1;
+    const gTurn = 1 + (gLevel - 1) * load;
+    if (man && load < 1) vsCmd -= (gLevel - 1) * (1 - load) * 2500;
     const gRoom = Math.max(0.15, (lim.law === 'DIRECT' ? 9 : lim.maxG) - gTurn) * 0.9;
     const vsRate = Math.min(man ? 1800 : ap.mode === 'EVADE' ? 3000 : 550, gRoom * 9.81 * 196.85);
     this.vsCmdF = approach(this.vsCmdF, vsCmd, vsRate * dt * lim.pitchAuth);
     const vsPrev = this.vsFpm;
     this.vsFpm = lp(this.vsFpm, this.vsCmdF + turbVs, 0.9, dt);
-    this.gload = gTurn + Math.abs(this.vsFpm - vsPrev) / Math.max(dt, 0.01) / 196.85 / 9.81;
+    // вертикальное ускорение вверх догружает крыло, отдача ручки от себя — разгружает
+    this.gload = gTurn + (this.vsFpm - vsPrev) / Math.max(dt, 0.01) / 196.85 / 9.81;
     this.gloadF = lp(this.gloadF, this.gload, 0.4, dt);
     this.altFt += (this.vsFpm / 60) * dt;
     const aoa = 2.2 + clamp((0.85 - this.mach) * 6, -1, 4) + clamp((this.altFt - 50000) / 10000, 0, 2.5);

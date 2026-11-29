@@ -71,7 +71,15 @@ const FRIENDLY_CITIES = [
   ['Озёрск', 180, 120, 0.4], ['Ладов', 340, 110, 0.4], ['Кречет', 600, 30, 0.3],
 ];
 
-export const HOME = { name: 'Заря-Северный', x: 100, y: 62 };
+export const HOME = { name: 'Заря-Северный', x: 100, y: 62, rwy: 50 };
+
+// Свои аэродромы: откуда взлетаем и куда можно сесть. rwy — курс полосы.
+export const FIELDS = [
+  HOME,
+  { name: 'Берёзов-2', x: 252, y: 72, rwy: 80 },
+  { name: 'Каменск', x: 418, y: 58, rwy: 20 },
+  { name: 'Светлогорск', x: 556, y: 88, rwy: 110 },
+];
 
 export const AIRBASES = [
   { id: 'ab_hort', name: 'аэродром Хорт', x: 292, y: 312, side: 'enemy' },

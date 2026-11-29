@@ -301,8 +301,8 @@ export class Hud {
       $('tb-clock').textContent = fmtClock(G.weather.clock);
       $('tb-time').textContent = `×${G.timeScale}`;
       $('tb-time').classList.toggle('on', G.timeScale > 1);
-      const mode = ac.ap.mode === 'MAN' ? 'РУЧН' : { NAV: 'МАРШРУТ', HDG: 'КУРС', ORBIT: 'ВИРАЖ', EVADE: 'МАНЁВР' }[ac.ap.mode];
-      $('tb-flight').textContent = `${mode} · ${fmtHdg(ac.hdg)}° · ${fmtInt(Math.round(ac.altFt / 100) * 100)} фт · M${ac.mach.toFixed(2)}${isEnemy(ac.x, ac.y) ? ' · ТЕРРИТОРИЯ ПРОТИВНИКА' : ''}`;
+      const mode = ac.phase === 'takeoff' ? (ac.to?.stage === 'hold' ? 'НА ПОЛОСЕ' : 'ВЗЛЁТ') : ac.ap.mode === 'MAN' ? 'РУЧН' : { NAV: 'МАРШРУТ', HDG: 'КУРС', ORBIT: 'ВИРАЖ', EVADE: 'МАНЁВР', TO: 'ВЗЛЁТ' }[ac.ap.mode];
+      $('tb-flight').textContent = ac.phase === 'takeoff' ? `${mode} · ${fmtHdg(ac.hdg)}° · ${Math.round(ac.mach * 340 * 1.944)} уз · ${fmtInt(Math.max(0, Math.round(ac.altFt - 17)))} фт` : `${mode} · ${fmtHdg(ac.hdg)}° · ${fmtInt(Math.round(ac.altFt / 100) * 100)} фт · M${ac.mach.toFixed(2)}${isEnemy(ac.x, ac.y) ? ' · ТЕРРИТОРИЯ ПРОТИВНИКА' : ''}`;
       $('fc-hdg').textContent = `${fmtHdg(ac.ap.mode === 'HDG' ? ac.ap.hdg : ac.hdg)}°`;
       $('fc-alt').textContent = fmtInt(Math.round(ac.ap.alt / 100) * 100);
       $('fc-mach').textContent = ac.ap.dash ? 'DASH' : ac.ap.mach.toFixed(2);

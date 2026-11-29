@@ -1,7 +1,7 @@
 // Оркестратор вылета: собирает все системы в одну симуляцию.
 import { Bus } from '../core/events.js';
 import { clamp, dist, bearing, rnd, makeRng, fromBearing, pickOne, angDiff } from '../core/util.js';
-import { World, borderY, isEnemy, HOME } from '../world/world.js';
+import { World, borderY, isEnemy, HOME, FIELDS } from '../world/world.js';
 import { Weather, TIME_WINDOWS } from '../world/weather.js';
 import { Aircraft } from './aircraft.js';
 import { Systems } from './systems.js';
@@ -32,11 +32,12 @@ export function createGame(career, mission, plan, hooks = {}) {
   mission.corridorX = CORRIDORS[plan.corridor].x;
 
   G.weather = new Weather(mission.seed + 3, { hour: TIME_WINDOWS[plan.window].hour, storms: mission.stage >= 1 ? undefined : 1 });
-  // старт: у рубежа своей территории, на эшелоне 31 000
+  // старт: на полосе своего аэродрома, ближайшего к коридору входа
   const gx = mission.corridorX;
-  const start = { x: gx + rnd() * 10 - 5, y: borderY(gx) - 48 };
-  const hdg = bearing(start.x, start.y, mission.aoi.x, mission.aoi.y);
-  G.ac = new Aircraft(G, { x: start.x, y: start.y, altFt: 31000, hdg });
+  const field = FIELDS.slice().sort((a, b) => Math.abs(a.x - gx) - Math.abs(b.x - gx))[0];
+  G.departure = field;
+  const start = fromBearing(field.x, field.y, field.rwy + 180, 1.6); // начало полосы
+  G.ac = new Aircraft(G, { x: start.x, y: start.y, altFt: 31000, hdg: field.rwy });
   G.sys = new Systems(G, career.up);
   G.airframe = new Airframe(G);
   G.sensors = new Sensors(G);
@@ -82,10 +83,17 @@ export function createGame(career, mission, plan, hooks = {}) {
   G.copilot = G.crew; // совместимость со старым API «напарника»
   G.mission = mission;
 
-  // маршрут
+  // маршрут: выход из зоны аэродрома → набор → вход → цель
   const entry = { x: gx, y: borderY(gx) + 6, name: 'ВХОД', say: 'Пересекаем линию. Мы на их территории. Дальше — тихо.' };
   const tgt = targetPoint(mission);
-  G.ac.setRoute([entry, { x: tgt.x, y: tgt.y, name: 'ЦЕЛЬ', target: true, say: 'Подходим к району задания.' }]);
+  const climbOut = fromBearing(field.x, field.y, field.rwy, 14);
+  G.ac.setRoute([{ x: climbOut.x, y: climbOut.y, name: 'ВЫХОД' }, entry, { x: tgt.x, y: tgt.y, name: 'ЦЕЛЬ', target: true, say: 'Подходим к району задания.' }]);
+  if (hooks.noTakeoff) {
+    // в воздухе у рубежа (для безголовых тестов отдельных механик)
+    const s2 = { x: gx + rnd() * 10 - 5, y: borderY(gx) - 48 };
+    Object.assign(G.ac, { x: s2.x, y: s2.y, altFt: 31000, hdg: bearing(s2.x, s2.y, mission.aoi.x, mission.aoi.y) });
+    G.ac.route.shift();
+  } else G.ac.startTakeoff(field.rwy);
   G.ac.ap.alt = 31000;
 
   // события задания
@@ -93,7 +101,7 @@ export function createGame(career, mission, plan, hooks = {}) {
 
   wireGame(G);
   // вступительные реплики
-  introLines(G);
+  if (G.ac.phase === 'takeoff') takeoffSequence(G); else introLines(G);
   G.timers.push({ t: 6, fn: () => { const lead = G.allies.alive().find((f) => f.role === 'fighter' && f.def.lead); if (lead) G.allies.radio(lead, lead.style === 'veteran' ? 'Сирин, Сокол на месте. Прикрываем ворота, без нужды не светимся.' : 'Гром на связи! Если что — зовите.'); } });
   G.timers.push({ t: 12, fn: () => { const aw = G.allies.alive().find((f) => f.role === 'awacs'); if (aw) G.allies.radio(aw, 'Око на станции. Воздушная обстановка спокойная, веду.'); } });
   if (posture.notes.length) G.timers.push({ t: 20, fn: () => G.comms.command(`Разведсводка: ${posture.notes.join(' ')}`) });
@@ -118,7 +126,42 @@ function targetPoint(m) {
   return { x: a.x, y: a.y - 10 };
 }
 
-// Экипаж докладывает о готовности — каждый за себя
+// Перед взлётом: каждый докладывает готовность своего поста, «Старт» разрешает
+// взлёт, разбег начинает пилот (если пилот — вы, решение за вами).
+function takeoffSequence(G) {
+  const m = G.mission, crew = G.crew, f = G.departure;
+  const P = crew.pilot;
+  const at = (t, fn) => G.timers.push({ t, fn });
+  const rwyNo = String(Math.round(f.rwy / 10) % 36 || 36).padStart(2, '0');
+  const w = G.weather;
+  at(0.5, () => P.say(`${P.isPlayer ? 'Экипаж, командир на связи' : 'Экипаж, проверка перед взлётом'}. Задание «${m.code}» — ${m.title.toLowerCase()}. Закрылки взлётные, триммер во взлётном, двигатели в норме.`, 2));
+  at(4, () => crew.sayAs('recon', 'Разведка готова: комплекс в дежурном режиме, навигация выставлена, маршрут введён.', 2));
+  at(7.5, () => crew.sayAs('combat', `Защита готова: СПО включена, ловушки ${G.sys.cm.chaff} и ${G.sys.cm.flares} на предохранителе, РЭП в резерве.`, 2));
+  at(10.5, () => G.comms.enqueue({ from: `${f.name}-Старт`, kind: 'radio', text: `Сирин, ${f.name}-Старт. Полоса ${rwyNo}, ветер ${Math.round(w.windDir / 10) * 10}, ${Math.max(2, Math.round(w.windKts / 25))} метра. Взлёт разрешаю.` }, 0.5));
+  at(13, () => {
+    if (P.isPlayer && crew.control.flight !== 'ai') {
+      G.decide({ id: 'takeoff', title: 'Взлёт', fromRole: 'pilot', text: 'Взлёт разрешён. Двигатели прогреты, экипаж готов. РУДы — на взлётный?', options: [{ label: 'Взлетаем', kw: /взлет|взлета|поехал|вперед|да|разбег/, act: () => G.ac.releaseBrakes() }], timeout: 40, def: 0 });
+    } else { P.say('Взлетаем. РУДы — взлётный.', 2); G.timers.push({ t: G.t + 2, fn: () => G.ac.releaseBrakes() }); }
+  });
+  // доклады на разбеге и после отрыва
+  G.bus.on('toCall', ({ e }) => {
+    const ac = G.ac;
+    if (e === 'roll') crew.sayAs('combat', 'Двигатели вышли на взлётный, параметры в норме.', 2);
+    if (e === '100') crew.sayAs('recon', 'Сто узлов.', 2);
+    if (e === 'vr') crew.sayAs('recon', 'Рубеж. Подъём.', 2);
+    if (e === 'liftoff') { if (P.isPlayer) crew.speaker('pilot').say('Отрыв! Шасси убираю.', 2); else P.say('Отрыв. Шасси убрать.', 2); }
+    if (e === 'gearup') crew.sayAs('combat', 'Шасси убрано, створки закрыты.', 1);
+    if (e === 'done') {
+      P._quietAlt = G.t + 120;
+      const toLine = Math.round(dist(ac.x, ac.y, m.corridorX, borderY(m.corridorX)));
+      P.say(P.isPlayer ? `Автопилот: набор до 31 000, маршрут на вход. До линии около ${toLine} км.` : `Набор до тридцати одной тысячи, курс на вход. До линии около ${toLine} км.`, 1);
+      const me = crew.me;
+      G.timers.push({ t: G.t + 5, fn: () => crew.speaker('pilot').say(`${me.call}, ${me.key === 'pilot' ? 'самолёт ваш. Мы — по своим постам.' : me.key === 'recon' ? 'разведка на тебе. Мы ведём машину и прикрываем.' : 'защита на тебе. Я веду, Ильина слушает эфир.'}`, 1) });
+    }
+  });
+}
+
+// Экипаж докладывает о готовности — каждый за себя (старт в воздухе)
 function introLines(G) {
   const m = G.mission, w = G.weather, crew = G.crew;
   const time = w.night() > 0.6 ? 'Ночь' : w.sun().el * 57.3 < 8 ? (w.clock > 12 ? 'Закат' : 'Рассвет') : 'День';
@@ -315,12 +358,18 @@ function step(G, dt) {
   if (G.egressX == null && G.wasEnemy && !isEnemy(ac.x, ac.y)) G.egressX = ac.x;
   if (isEnemy(ac.x, ac.y)) { G.wasEnemy = true; G.egressX = null; }
   // автозаход на посадку
-  if (ac.phase === 'cruise' && !isEnemy(ac.x, ac.y) && dist(ac.x, ac.y, HOME.x, HOME.y) < 14 && G.t > 120) startApproach(G, HOME);
+  if (ac.phase === 'cruise' && (G.wasEnemy || G.crew.egressing) && !isEnemy(ac.x, ac.y) && dist(ac.x, ac.y, HOME.x, HOME.y) < 14 && G.t > 120) startApproach(G, HOME);
   // кончилось топливо
   if (G.sys.fuel.kg <= 0 && ac.phase === 'cruise' && !G._fuelOut) {
     G._fuelOut = true;
     G.crewSay('Топливо кончилось. Оба двигателя встали. Планируем... не дотянем.', 3);
     G.timers.push({ t: G.t + 30, fn: () => G.combat.eject('выработка топлива') });
+  }
+  // повреждённый самолёт теряет высоту над своими — заходим на ближайшую полосу, пока есть запас
+  const crippled = G.airframe.level >= 3 || G.sys.flightLaw === 'DIRECT' || G.sys.thrustAvail().reduce((x, y) => x + y, 0) < 0.6;
+  if (ac.phase === 'cruise' && ac.altFt < 4000 && ac.vsFpm < -200 && crippled && !isEnemy(ac.x, ac.y)) {
+    const f = FIELDS.slice().sort((a, b) => dist(ac.x, ac.y, a.x, a.y) - dist(ac.x, ac.y, b.x, b.y))[0];
+    if (dist(ac.x, ac.y, f.x, f.y) < 45) { G.emergencyField = f; G.crewSay(`Высоты не хватит дотянуть дальше. Садимся на ${f.name}, ${Math.round(dist(ac.x, ac.y, f.x, f.y))} км.`, 3, 'pilot'); startApproach(G, f); }
   }
   if (ac.altFt < 300 && ac.phase === 'cruise') G.combat.eject('столкновение с землёй');
 }

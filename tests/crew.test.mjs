@@ -28,7 +28,7 @@ function run(G, sec, onStep) {
 for (const role of ['recon', 'combat']) {
   const career = newCareer(role); career.world = new World(); career.missionsDone = 3;
   const m = generateMission(career, { type: 'elint' });
-  const G = createGame(career, m, { window: 'night', corridor: 1, pkg: [] });
+  const G = createGame(career, m, { window: 'night', corridor: 1, pkg: [] }, { noTakeoff: true });
   const msgs = []; G.bus.on('msg', (x) => msgs.push(x));
   // чистая сцена: одна РЛС обзора впереди, далеко за линией
   G.objects = [];

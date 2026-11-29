@@ -30,7 +30,7 @@ class App {
     this.renderer.autoClear = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.2;
+    this.renderer.toneMappingExposure = 1.0;
     this.world = new World();
     $('ld-sub').textContent = 'генерация местности…';
     await new Promise((r) => setTimeout(r, 30));
@@ -247,7 +247,7 @@ class App {
     const cam = this.w3d.camera;
     // камера мира там же, где камера кабины (метры → километры): изнутри — у глаза, снаружи — на орбите вокруг самолёта
     const off = cp.camera.position.clone().applyQuaternion(qAc).multiplyScalar(0.001);
-    cam.position.set(ac.x + off.x, Math.max(0.05, ac.altFt * FT2KM + off.y), -ac.y + off.z);
+    cam.position.set(ac.x + off.x, Math.max(0.0015, ac.altFt * FT2KM + off.y), -ac.y + off.z);
     cam.quaternion.copy(qAc).multiply(cp.camera.quaternion);
     this.w3d.update(G, cam, dt);
     const r = this.renderer;

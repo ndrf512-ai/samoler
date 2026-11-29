@@ -29,10 +29,11 @@ const camber = (x) => -1.75 + Math.abs(x) * 0.045;
 // половина толщины профиля в долях хорды (симметричный профиль, макс. 0.5 при c≈0.3)
 const naca = (c) => 5 * (0.2969 * Math.sqrt(Math.max(0, c)) - 0.126 * c - 0.3516 * c * c + 0.2843 * c * c * c - 0.1036 * c * c * c * c);
 // горб кабины и гаргрот
-const humpX = (x) => 1 - sstep(1.05, 2.2, Math.abs(x));
+// горб кабины: три кресла друг за другом — узкий, длинный, поднимается к задним постам
+const humpX = (x) => 1 - sstep(0.95, 1.55, Math.abs(x));
 // передняя грань горба — это лобовое стекло: крутой подъём над носом
-const humpZ = (z) => sstep(-1.5, -0.62, z) * (1 - sstep(4.5, 15.5, z));
-const roofY = (x, z) => 0.6 - 0.16 * x * x - 0.04 * Math.max(0, z - 3.5);
+const humpZ = (z) => sstep(-1.5, -0.62, z) * (1 - sstep(5.0, 15.5, z));
+const roofY = (x, z) => 0.58 - 0.12 * x * x + 0.34 * sstep(-0.2, 2.6, z) - 0.05 * Math.max(0, z - 4.5);
 // наплывы двигателей
 const ENG_X = 3.2;
 const engHump = (x, z) => 0.42 * Math.exp(-(((Math.abs(x) - ENG_X) / 0.95) ** 2)) * sstep(4.4, 7.2, z) * (1 - sstep(13.5, 18.6, z));
@@ -55,7 +56,8 @@ function skinTextures() {
   const c = cv.getContext('2d'), b = bump.getContext('2d');
   // координаты плана: u = (x + 26)/52, v = (z + 6)/33
   const P = (x, z) => [((x + 26) / 52) * W, ((z + 6) / 33) * H];
-  c.fillStyle = '#596067'; c.fillRect(0, 0, W, H);
+  // радиопоглощающее покрытие — тёмно-серое, матовое
+  c.fillStyle = '#3b4046'; c.fillRect(0, 0, W, H);
   b.fillStyle = '#808080'; b.fillRect(0, 0, W, H);
   // неоднородность покрытия, следы обслуживания
   for (let i = 0; i < 900; i++) {
@@ -168,7 +170,7 @@ export class Airframe3D {
     scene.add(this.g);
     const tx = skinTextures();
     this.flexU = { uFlex: { value: 0 }, uFlut: { value: 0 }, uTime: { value: 0 } };
-    this.skin = new THREE.MeshStandardMaterial({ color: 0x8a9097, map: tx.map, bumpMap: tx.bump, bumpScale: 1.2, roughness: 0.58, metalness: 0.28, envMapIntensity: 0.7 });
+    this.skin = new THREE.MeshStandardMaterial({ color: 0x8a9097, map: tx.map, bumpMap: tx.bump, bumpScale: 1.2, roughness: 0.72, metalness: 0.12, envMapIntensity: 0.35 });
     this.skin.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, this.flexU);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uFlex; uniform float uFlut; uniform float uTime;')
@@ -292,10 +294,12 @@ export class Airframe3D {
       const g = gridGeo(8, 8, (u, v) => { const x = lerp(x0, x1, u), z = lerp(z0, z1, v); return new THREE.Vector3(x, surfY(x, z) + dy, z); });
       g.computeVertexNormals(); this.add(g, this.glass);
     };
-    topDecal(-0.6, 0.6, -1.52, -0.6); // лобовое
+    topDecal(-0.6, 0.6, -1.52, -0.62); // лобовое
     for (const sx of [-1, 1]) {
-      topDecal(sx < 0 ? -1.05 : 0.72, sx < 0 ? -0.72 : 1.05, -1.0, 0.2); // боковые окна пилота
-      topDecal(sx < 0 ? -1.85 : 1.2, sx < 0 ? -1.2 : 1.85, 1.0, 2.3); // окна разведчика и оператора
+      const a = sx < 0 ? -1.4 : 0.98, b = sx < 0 ? -0.98 : 1.4;
+      topDecal(a, b, -0.95, 0.25); // окна пилота
+      topDecal(a, b, 0.78, 1.8); // окна разведчика
+      topDecal(a, b, 2.1, 3.3); // окна оператора
     }
     this.flush();
     // ---------- рули на шарнирах ----------
@@ -487,6 +491,6 @@ export class Airframe3D {
       });
     });
     // тон обшивки следует за внешним светом (закат окрашивает крыло)
-    this.skin.color.setRGB(0.34 + env.day * 0.1, 0.36 + env.day * 0.1, 0.4 + env.day * 0.1);
+    this.skin.color.setRGB(0.42 + env.day * 0.08, 0.44 + env.day * 0.08, 0.48 + env.day * 0.08);
   }
 }
