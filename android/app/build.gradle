@@ -1,0 +1,34 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.sirin.recon'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.sirin.recon'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Подпись debug-ключом, чтобы релизный APK можно было сразу установить.
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    androidResources {
+        // Не сжимаем ассеты игры, чтобы WebView читал их быстрее.
+        noCompress += ['js', 'html', 'css']
+    }
+}

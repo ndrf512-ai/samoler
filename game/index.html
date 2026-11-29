@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>СИРИН</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="hud" class="hidden">
+  <div id="topbar">
+    <div class="tb-left">
+      <span id="tb-code" class="mono"></span>
+      <span id="tb-clock" class="mono dim"></span>
+      <button id="tb-time" class="chip mono" title="Ускорение времени">×1</button>
+    </div>
+    <div class="tb-center mono" id="tb-flight"></div>
+    <div class="tb-right">
+      <button class="tbtn" data-station="map">Карта</button>
+      <button class="tbtn" data-station="intel">Разведка</button>
+      <button class="tbtn" data-station="sys">Системы</button>
+      <button class="tbtn" data-station="comms">Связь<span id="unread" class="badge hidden"></span></button>
+      <button class="tbtn icon" id="btn-menu" aria-label="Меню">☰</button>
+    </div>
+  </div>
+  <div id="alert" class="hidden"></div>
+  <div id="vignette"></div>
+  <div id="subs"></div>
+  <div id="decisions"></div>
+  <div id="flightctl">
+    <button class="chip" id="fc-toggle">Пилотирование</button>
+    <div id="fc-panel" class="panel hidden">
+      <div class="fc-row"><span class="lbl">Режим</span>
+        <button class="chip" data-ap="NAV">МАРШРУТ</button><button class="chip" data-ap="HDG">КУРС</button><button class="chip" data-ap="ORBIT">ВИРАЖ</button><button class="chip" data-ap="MAN">РУЧН</button>
+      </div>
+      <div class="fc-row"><span class="lbl">Курс</span><button class="chip" data-hdg="-10">−10</button><span id="fc-hdg" class="mono val"></span><button class="chip" data-hdg="10">+10</button></div>
+      <div class="fc-row"><span class="lbl">Высота</span><button class="chip" data-alt="-2000">−2000</button><span id="fc-alt" class="mono val"></span><button class="chip" data-alt="2000">+2000</button></div>
+      <div class="fc-row"><span class="lbl">Мах</span><button class="chip" data-mach="-0.02">−</button><span id="fc-mach" class="mono val"></span><button class="chip" data-mach="0.02">+</button><button class="chip" id="fc-dash">Форсаж</button></div>
+    </div>
+  </div>
+  <div id="stick" class="hidden"><div id="stick-knob"></div></div>
+  <div id="throttle" class="hidden"><input type="range" id="thr" min="30" max="130" value="80"><span class="lbl">РУД</span></div>
+  <div id="chatbar">
+    <div id="suggest"></div>
+    <div class="chat-row">
+      <select id="chan" class="mono"></select>
+      <input id="chat-in" type="text" autocomplete="off" placeholder="Приказ экипажу или борту…" enterkeyhint="send">
+      <button id="chat-send" class="chip primary">➤</button>
+      <button id="chat-mic" class="chip" aria-label="Голосовой ввод">🎙</button>
+    </div>
+  </div>
+  <div id="station" class="hidden">
+    <div class="st-head">
+      <div class="st-tabs" id="st-tabs"></div>
+      <button class="chip" id="st-close">✕</button>
+    </div>
+    <div class="st-body" id="st-body"></div>
+  </div>
+</div>
+
+<div id="screen" class="hidden"></div>
+<div id="loading"><div class="ld-title">СИРИН</div><div class="ld-sub" id="ld-sub">подготовка борта…</div></div>
+
+<script src="game.js"></script>
+</body>
+</html>

@@ -1,0 +1,248 @@
+// Полётный интерфейс поверх кабины.
+import { fmtClock, fmtHdg, fmtInt, clamp, dist, pickOne, sectorName, bearing } from '../core/util.js';
+import { isEnemy } from '../world/world.js';
+import { SCALES } from '../sim/game.js';
+import { MapStation, IntelStation, SysStation, CommsStation } from './stations.js';
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+export class Hud {
+  constructor(app) {
+    this.app = app;
+    this.el = $('hud');
+    this.subs = $('subs');
+    this.stationEl = $('station');
+    this.station = null;
+    this.decEls = new Map();
+    this.sugT = 0;
+    this.upT = 0;
+    this.bind();
+  }
+
+  bind() {
+    const app = this.app;
+    $('tb-time').onclick = () => {
+      const G = this.G; if (!G) return;
+      const i = SCALES.indexOf(G.timeScale);
+      const danger = G.combat.threatToUs().length || G.sensors.rwr.some((r) => r.lock) || G.decisions.length;
+      let n = SCALES[(i + 1) % SCALES.length];
+      if (danger) n = 1;
+      G.timeScale = n;
+      app.audio.ui();
+    };
+    document.querySelectorAll('.tbtn[data-station]').forEach((b) => (b.onclick = () => this.toggleStation(b.dataset.station)));
+    $('btn-menu').onclick = () => app.pauseMenu();
+    $('st-close').onclick = () => this.closeStation();
+    // чат
+    const inp = $('chat-in');
+    const send = () => {
+      const t = inp.value.trim();
+      if (!t || !this.G) return;
+      this.G.comms.send(t, $('chan').value === 'auto' ? null : $('chan').value);
+      inp.value = '';
+      app.audio.ui();
+    };
+    $('chat-send').onclick = send;
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { send(); inp.blur(); } e.stopPropagation(); });
+    inp.addEventListener('focus', () => { $('chatbar').classList.add('top'); this.focused = true; this.sugT = 0; });
+    inp.addEventListener('blur', () => setTimeout(() => { $('chatbar').classList.remove('top'); this.focused = false; this.sugT = 0; }, 250));
+    $('chan').onchange = () => { if (this.G) this.G.comms.channel = $('chan').value === 'auto' ? 'copilot' : $('chan').value; };
+    $('chat-mic').onclick = () => {
+      if (window.AndroidBridge?.startVoiceInput) { window.AndroidBridge.startVoiceInput(); return; }
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) { this.G?.comms.system('Голосовой ввод недоступен'); return; }
+      const r = new SR(); r.lang = 'ru-RU'; r.onresult = (e) => window.onVoiceResult(e.results[0][0].transcript, ''); r.start();
+    };
+    window.onVoiceResult = (text, err) => {
+      if (err) { this.G?.comms.system(err); return; }
+      if (text && this.G) { $('chat-in').value = ''; this.G.comms.send(text, $('chan').value === 'auto' ? null : $('chan').value); }
+    };
+    // автопилот
+    $('fc-toggle').onclick = () => $('fc-panel').classList.toggle('hidden');
+    document.querySelectorAll('[data-ap]').forEach((b) => (b.onclick = () => {
+      const ac = this.G.ac, m = b.dataset.ap;
+      if (m === 'ORBIT') ac.orbitAt(ac.x, ac.y, 20, 1);
+      else if (m === 'HDG') { ac.ap.mode = 'HDG'; ac.ap.hdg = Math.round(ac.hdg); }
+      else if (m === 'NAV') ac.ap.mode = ac.currentWp() ? 'NAV' : 'HDG';
+      else { ac.ap.mode = 'MAN'; this.G.copilot.control.flight = 'player'; }
+      if (m !== 'MAN') this.G.copilot.control.flight = 'player';
+      app.audio.ui();
+    }));
+    document.querySelectorAll('[data-hdg]').forEach((b) => (b.onclick = () => { const ap = this.G.ac.ap; if (ap.mode !== 'HDG') { ap.mode = 'HDG'; ap.hdg = Math.round(this.G.ac.hdg); } ap.hdg = (ap.hdg + +b.dataset.hdg + 360) % 360; app.audio.ui(); }));
+    document.querySelectorAll('[data-alt]').forEach((b) => (b.onclick = () => { const ac = this.G.ac; ac.ap.alt = clamp(ac.ap.alt + +b.dataset.alt, 3000, ac.ceilingFt()); ac.ap.altLocked = true; app.audio.ui(); }));
+    document.querySelectorAll('[data-mach]').forEach((b) => (b.onclick = () => { const ap = this.G.ac.ap; ap.dash = false; ap.mach = clamp(ap.mach + +b.dataset.mach, 0.5, 0.92); app.audio.ui(); }));
+    $('fc-dash').onclick = () => { const ap = this.G.ac.ap; ap.dash = !ap.dash; app.audio.ui(); };
+    // ручка управления
+    const stick = $('stick'), knob = $('stick-knob');
+    let sid = null;
+    const setStick = (e) => {
+      const r = stick.getBoundingClientRect();
+      const t = [...e.changedTouches || [e]].find((x) => (x.identifier ?? 0) === sid) || (e.changedTouches || [e])[0];
+      const x = clamp((t.clientX - r.left - r.width / 2) / (r.width / 2), -1, 1), y = clamp((t.clientY - r.top - r.height / 2) / (r.height / 2), -1, 1);
+      this.G.ac.manual.roll = x; this.G.ac.manual.pitch = -y;
+      knob.style.left = `${45 + x * 45}px`; knob.style.top = `${45 + y * 45}px`;
+    };
+    stick.addEventListener('pointerdown', (e) => { sid = e.pointerId; stick.setPointerCapture(e.pointerId); setStick(e); e.stopPropagation(); });
+    stick.addEventListener('pointermove', (e) => { if (sid === e.pointerId) setStick(e); });
+    const rel = () => { sid = null; if (this.G) { this.G.ac.manual.roll = 0; this.G.ac.manual.pitch = 0; } knob.style.left = '45px'; knob.style.top = '45px'; };
+    stick.addEventListener('pointerup', rel); stick.addEventListener('pointercancel', rel);
+    $('thr').oninput = (e) => { if (this.G) this.G.ac.throttle = +e.target.value / 100; };
+  }
+
+  start(G) {
+    this.G = G;
+    G.ui = { selected: null };
+    this.subs.innerHTML = '';
+    $('decisions').innerHTML = '';
+    this.decEls.clear();
+    this.el.classList.remove('hidden');
+    $('tb-code').textContent = `«${G.mission.code}»`;
+    const chan = $('chan');
+    chan.innerHTML = '<option value="auto">Авто</option><option value="copilot">Экипаж</option>' + G.allies.flights.map((f) => `<option value="${f.key}">${f.call}</option>`).join('') + '<option value="all">Всем</option><option value="command">Центр</option>';
+    this.closeStation();
+    $('fc-panel').classList.add('hidden');
+  }
+
+  stop() { this.el.classList.add('hidden'); this.closeStation(); this.G = null; }
+
+  // ---------- сообщения ----------
+  onMsg(m) {
+    const app = this.app, G = this.G;
+    if (!G) return;
+    const div = document.createElement('div');
+    div.className = `sub ${m.kind}${m.prio >= 3 ? ' prio3' : ''}`;
+    const who = m.kind === 'player' ? `Вы → ${m.to}` : m.from;
+    div.innerHTML = `<span class="who">${esc(who)}</span>${esc(m.text)}`;
+    this.subs.appendChild(div);
+    while (this.subs.children.length > 4) this.subs.removeChild(this.subs.firstChild);
+    const life = clamp(4000 + m.text.length * 55, 5000, 14000);
+    setTimeout(() => div.classList.add('fade'), life);
+    setTimeout(() => div.remove(), life + 1300);
+    if (m.kind === 'crew') { app.audio.crew(); G.lastCrewAt = performance.now(); if (app.voice.enabled) app.voice.say(m.text, { flush: m.prio >= 3 }); }
+    else if (m.kind === 'radio' || m.kind === 'command') {
+      app.audio.radioIn();
+      if (app.settings.radioVoice && app.voice.enabled) app.voice.say(`${m.from}. ${m.text}`, { pitch: m.from.startsWith('Гром') ? 1.05 : m.from === 'Око' ? 0.85 : 1.12, rate: 1.15 });
+    }
+    if (this.station?.onMsg) this.station.onMsg(m);
+    if (!this.station || this.station.name !== 'comms') { const b = $('unread'); b.textContent = G.comms.unread > 99 ? '99+' : String(G.comms.unread); b.classList.toggle('hidden', !G.comms.unread); }
+    if (m.prio >= 3) window.AndroidBridge?.vibrate?.(120);
+  }
+
+  // ---------- станции ----------
+  toggleStation(name) {
+    if (this.station && this.station.name === name) { this.closeStation(); return; }
+    this.openStation(name);
+  }
+  openStation(name, opt) {
+    this.closeStation();
+    const S = { map: MapStation, intel: IntelStation, sys: SysStation, comms: CommsStation }[name];
+    this.station = new S(this.app, this.G, opt);
+    this.station.name = name;
+    this.stationEl.classList.remove('hidden');
+    $('st-tabs').innerHTML = '';
+    $('st-body').innerHTML = '';
+    this.station.mount($('st-tabs'), $('st-body'));
+    document.querySelectorAll('.tbtn[data-station]').forEach((b) => b.classList.toggle('on', b.dataset.station === name));
+    if (name === 'comms') { this.G.comms.unread = 0; $('unread').classList.add('hidden'); }
+    this.app.audio.ui();
+  }
+  closeStation() {
+    if (this.station?.destroy) this.station.destroy();
+    this.station = null;
+    this.stationEl.classList.add('hidden');
+    document.querySelectorAll('.tbtn[data-station]').forEach((b) => b.classList.remove('on'));
+  }
+
+  // ---------- решения ----------
+  renderDecisions() {
+    const G = this.G;
+    const box = $('decisions');
+    const live = new Set(G.decisions);
+    for (const [d, el] of this.decEls) if (!live.has(d)) { el.remove(); this.decEls.delete(d); }
+    for (const d of G.decisions.slice(-2)) {
+      let el = this.decEls.get(d);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'dec';
+        el.innerHTML = `<h4>${esc(d.title)}</h4><p>${esc(d.text)}</p><div class="opts">${d.options.map((o, i) => `<button class="chip${i === (d.def ?? 0) ? ' primary' : ''}" data-i="${i}">${esc(o.label)}</button>`).join('')}</div><div class="timer"></div>`;
+        el.querySelectorAll('button').forEach((b) => (b.onclick = () => { G.resolveDecision(d, +b.dataset.i); this.app.audio.ui(); }));
+        box.appendChild(el);
+        this.decEls.set(d, el);
+        this.app.audio.decision();
+        window.AndroidBridge?.vibrate?.(40);
+      }
+      el.querySelector('.timer').style.width = `${clamp(d.left / (d.timeout || 30), 0, 1) * 100}%`;
+    }
+  }
+
+  // ---------- подсказки фраз ----------
+  suggestions() {
+    const G = this.G, ac = G.ac;
+    const out = [];
+    const pend = G.allies.flights.find((f) => f.pending && !f.lost);
+    if (pend) out.push(`${pend.call}, разрешаю`, `${pend.call}, отставить`);
+    const lock = G.sensors.rwr.some((r) => r.lock), msl = G.combat.threatToUs().length;
+    if (msl) out.push('Уклоняйся!', 'Ловушки!');
+    if (lock) out.push('Включи РЭП', 'Уходим от него');
+    const threats = [...G.allies.picture.values()].filter((p) => (p.a.type === 'fighter' || p.a.type === 'hunter') && dist(p.x, p.y, ac.x, ac.y) < 150);
+    const lead = G.allies.alive().find((f) => f.role === 'fighter' && f.def.lead);
+    if (threats.length && lead) {
+      out.push(`${lead.call}, не вступайте в бой, просто не дайте им приблизиться к нам`);
+      out.push(`${lead.call}, держите дистанцию и следите за ними`);
+    }
+    if (lead && !threats.length) out.push(`${lead.call}, что у вас по ${sectorName(ac.hdg).replace(/ый$/, 'ому').replace(/ий$/, 'ему')} сектору?`);
+    const tr = G.sensors.mostInteresting();
+    if (tr && (!tr.fix || tr.fix.errMaj > 2)) out.push('Источник?', 'Запеленгуй источник');
+    if (G.copilot.control.flight !== 'ai') out.push('Держи курс, я занимаюсь разведкой');
+    if (G.intel.unreported().length > 2) out.push('Передай данные через «Око»');
+    if (isEnemy(ac.x, ac.y)) out.push('Нас засекли?', 'Подготовь самолёт к уходу из района');
+    else if (G.ac.wp === 0) out.push('Набери высоту до 60 тысяч');
+    if (G.copilot.egressing) out.push('Сколько топлива?');
+    const uniq = [...new Set(out)].slice(0, 6);
+    // подсказки — только когда игрок пишет или ждут его ответа
+    this.el.classList.toggle('sugg', !!(this.focused || pend || msl));
+    const box = $('suggest');
+    const html = uniq.map((s) => `<button class="chip">${esc(s)}</button>`).join('');
+    if (box.dataset.h !== html) {
+      box.innerHTML = html;
+      box.dataset.h = html;
+      box.querySelectorAll('button').forEach((b) => (b.onclick = () => { this.G.comms.send(b.textContent, null); this.app.audio.ui(); }));
+    }
+  }
+
+  update(dt) {
+    const G = this.G;
+    if (!G) return;
+    const ac = G.ac;
+    this.upT -= dt;
+    if (this.upT <= 0) {
+      this.upT = 0.25;
+      $('tb-clock').textContent = fmtClock(G.weather.clock);
+      $('tb-time').textContent = `×${G.timeScale}`;
+      $('tb-time').classList.toggle('on', G.timeScale > 1);
+      const mode = ac.ap.mode === 'MAN' ? 'РУЧН' : { NAV: 'МАРШРУТ', HDG: 'КУРС', ORBIT: 'ВИРАЖ', EVADE: 'МАНЁВР' }[ac.ap.mode];
+      $('tb-flight').textContent = `${mode} · ${fmtHdg(ac.hdg)}° · ${fmtInt(Math.round(ac.altFt / 100) * 100)} фт · M${ac.mach.toFixed(2)}${isEnemy(ac.x, ac.y) ? ' · ТЕРРИТОРИЯ ПРОТИВНИКА' : ''}`;
+      $('fc-hdg').textContent = `${fmtHdg(ac.ap.mode === 'HDG' ? ac.ap.hdg : ac.hdg)}°`;
+      $('fc-alt').textContent = fmtInt(Math.round(ac.ap.alt / 100) * 100);
+      $('fc-mach').textContent = ac.ap.dash ? 'DASH' : ac.ap.mach.toFixed(2);
+      $('fc-dash').classList.toggle('on', !!ac.ap.dash);
+      document.querySelectorAll('[data-ap]').forEach((b) => b.classList.toggle('on', b.dataset.ap === ac.ap.mode));
+      const man = ac.ap.mode === 'MAN';
+      $('stick').classList.toggle('hidden', !man);
+      $('throttle').classList.toggle('hidden', !man);
+      // тревоги
+      const msl = G.combat.threatToUs().length, lock = G.sensors.rwr.some((r) => r.lock);
+      const al = $('alert');
+      const fire = G.sys.eng.some((e) => e.fire);
+      const txt = msl ? 'ПУСК РАКЕТЫ' : lock ? 'ЗАХВАТ' : fire ? 'ПОЖАР ДВИГАТЕЛЯ' : '';
+      al.textContent = txt;
+      al.classList.toggle('hidden', !txt);
+      $('vignette').classList.toggle('red', !!(msl || fire));
+      this.renderDecisions();
+      this.sugT -= 0.25;
+      if (this.sugT <= 0) { this.sugT = 2; this.suggestions(); }
+    }
+    if (this.station?.update) this.station.update(dt);
+  }
+}

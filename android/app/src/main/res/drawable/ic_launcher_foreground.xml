@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Силуэт летающего крыла «Сирин» -->
+    <path android:fillColor="#0B0F14"
+        android:pathData="M54,30 L86,62 L76,64 L66,58 L60,64 L54,60 L48,64 L42,58 L32,64 L22,62 Z" />
+    <path android:fillColor="#5CE0A8"
+        android:pathData="M54,36 L56,46 L52,46 Z" />
+</vector>
