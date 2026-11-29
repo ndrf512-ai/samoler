@@ -32,6 +32,10 @@ export class Weather {
         flash: 0, nextFlash: r.range(1, 8),
       });
     }
+    // турбулентность ясного неба: слои на эшелонах (уходят сменой высоты)
+    this.cat = [];
+    const nCat = r.int(1, 3);
+    for (let i = 0; i < nCat; i++) this.cat.push({ x: r.range(80, 600), y: r.range(60, 420), r: r.range(40, 110), alt: r.range(26000, 52000), thick: r.range(3000, 6000), k: r.range(0.35, 0.7) });
     this.lightning = []; // события вспышек для рендера
     this.t = 0;
     this.moonPhase = r.range(0.2, 1);
@@ -87,6 +91,25 @@ export class Weather {
       v = Math.max(v, s.intensity * sstep(s.r * 1.4, s.r * 0.4, d));
     }
     return v;
+  }
+
+  // слой турбулентности ясного неба в точке
+  catAt(x, y, altFt) {
+    for (const c of this.cat) {
+      const d = dist(x, y, c.x, c.y);
+      if (d < c.r && Math.abs(altFt - c.alt) < c.thick / 2) return c;
+    }
+    return null;
+  }
+  catLevel(x, y, altFt) {
+    let k = 0;
+    for (const c of this.cat) {
+      const d = dist(x, y, c.x, c.y);
+      if (d > c.r) continue;
+      const v = clamp(1 - Math.abs(altFt - c.alt) / (c.thick / 2), 0, 1);
+      k = Math.max(k, c.k * sstep(0, 0.35, v) * sstep(c.r, c.r * 0.7, d));
+    }
+    return k;
   }
 
   nearestStorm(x, y) {

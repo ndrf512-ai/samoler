@@ -283,7 +283,7 @@ export class Allies {
       }
       case 'rendezvous': {
         tx = (ac.x + HOME.x) / 2; ty = borderY(tx) - 60; talt = 28000;
-        if (dist(ac.x, ac.y, f.x, f.y) < 6 && G.ac.altFt < 35000) this.G.copilot.refuelAvailable(f);
+        if (dist(ac.x, ac.y, f.x, f.y) < 6 && G.ac.altFt < 35000) this.G.crew.refuelAvailable(f);
         break;
       }
       case 'baseline': {

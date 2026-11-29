@@ -1,4 +1,5 @@
-// Мониторы трендов: напарник сам замечает отклонения задолго до аварии.
+// Мониторы трендов: экипаж сам замечает отклонения задолго до аварии.
+// Каждый монитор принадлежит зоне — о нём говорит её хозяин (пилот, разведчик, оператор).
 // Состояния: норма → наблюдение («пока в пределах, слежу») → норма («проблема ушла»)
 //                                 ↘ ухудшение → действие/предложение
 import { clamp, dist, angDiff, bearing, fmtHdg, norm360, rnd, pickOne } from '../../core/util.js';
@@ -26,7 +27,7 @@ class TrendMonitor {
         this.okT += dt;
         if (this.okT > (s.hold ?? 30)) { this.state = 'ok'; this.cool = 240; this.a.observe(s.area, s.say.back(v, G), s.id, 'resolved'); }
       } else this.okT = 0;
-      if (v > s.act) { this.state = 'acted'; this.t = 0; s.onAct?.(v, G, this.a); }
+      if (v > s.act) { this.state = 'acted'; this.t = 0; s.onAct?.(v, G, this.a.owner ? this.a.owner(s.area) : this.a); }
     } else if (this.state === 'acted') {
       this.t += dt;
       if (v < s.back) { this.okT += dt; if (this.okT > (s.hold ?? 30)) { this.state = 'ok'; this.cool = 300; if (s.say.fixed) this.a.observe(s.area, s.say.fixed(v, G), s.id, 'resolved'); } }
@@ -124,34 +125,6 @@ export function makeMonitors(agent) {
     say: { watch: (v, G) => (G.sys.sasOk() ? 'Хвост немного гуляет — демпферы парируют.' : 'Раскачка по рысканию, демпферы не работают. Держу ногами, будет немного болтать.'), back: () => 'Раскачка успокоилась.' },
   }));
   return M;
-}
-
-// Разведывательная геометрия: предложить поправку курса для лучшей засечки
-export function reconGeometry(agent, dt) {
-  const G = agent.G, ac = G.ac, S = G.sensors;
-  agent._geoT = (agent._geoT ?? 40) - dt;
-  if (agent._geoT > 0) return;
-  agent._geoT = 60;
-  if (G.proposals.length || G.decisions.length || ac.ap.mode !== 'NAV' && ac.ap.mode !== 'HDG') return;
-  if (G.t - (agent._geoLast ?? -999) < 300) return;
-  const a = G.mission.aoi;
-  const tr = S.tracks.filter((t) => t.active && !t.air && (!t.fix || t.fix.errMaj > 2) && t.d < 220 && Math.abs(angDiff(bearing(ac.x, ac.y, a.x, a.y), t.brg)) < 30)
-    .sort((x, y) => (x.fix?.errMaj ?? 99) - (y.fix?.errMaj ?? 99))[0];
-  if (!tr) return;
-  const rel = angDiff(ac.hdg, tr.brg);
-  // летим почти на источник или от него — пеленг почти не меняется
-  if (Math.abs(rel) > 35 && Math.abs(rel) < 145) return;
-  const turn = (Math.abs(rel) < 90 ? -Math.sign(rel || 1) : Math.sign(rel || 1)) * (Math.abs(rel) < 8 || Math.abs(rel) > 172 ? 20 : 12);
-  agent._geoLast = G.t;
-  const newHdg = norm360(ac.hdg + turn);
-  const deg = Math.abs(turn);
-  agent.propose({
-    id: `geo${tr.id}`, area: 'sens',
-    text: `Я получил новый разведывательный сигнал — ${tr.id}, ${tr.band}-диапазон. Летим почти на него, пеленг не меняется. Предлагаю изменить курс на ${deg} ${deg < 5 ? 'градуса' : 'градусов'} ${turn > 0 ? 'вправо' : 'влево'}, чтобы сохранить оптимальную позицию для засечки.`,
-    accept: () => { ac.tempHeading(newHdg, 150, () => agent.say('База пеленгования набрана, возвращаюсь к прежнему режиму.', 0)); S.focus = tr; agent.say(`Курс ${fmtHdg(newHdg)}. Анализатор на ${tr.id}.`, 1); },
-    decline: () => agent.say('Как скажешь. Засечка будет дольше.', 0),
-    timeout: 25, def: agent.control.flight === 'ai' ? 'accept' : 'decline',
-  });
 }
 
 export { TrendMonitor, clamp, dist, rnd, pickOne };

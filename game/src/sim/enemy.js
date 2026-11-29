@@ -184,7 +184,7 @@ export class Enemy {
     R *= 1 + this.mem.sigKnown * 0.25 + this.tier * 0.05;
     R *= 1 - 0.35 * G.weather.stormAt(G.ac.x, G.ac.y);
     R *= G.allies.jamFactor(fromX, fromY);
-    if (G.sys.ecmActive && G.sys.ok('ecm')) R *= em.band === 'X' || em.band === 'Ku' ? 0.55 : 0.8;
+    R *= G.sys.defense.detFactor(em.band);
     return R;
   }
 

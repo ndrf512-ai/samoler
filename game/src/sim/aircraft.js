@@ -92,7 +92,8 @@ export class Aircraft {
     this.tNoise += dt;
     const st = G.weather.stormAt(this.x, this.y);
     const inCell = G.weather.storms.some((s) => dist(this.x, this.y, s.x, s.y) < s.r && this.altKm < s.top);
-    this.turb = approach(this.turb, st * (inCell ? 1 : 0.35) + 0.04, dt * 0.4);
+    const cat = G.weather.catLevel ? G.weather.catLevel(this.x, this.y, this.altFt) : 0;
+    this.turb = approach(this.turb, Math.max(st * (inCell ? 1 : 0.35), cat) + 0.04, dt * 0.4);
     const tn = (k, s) => (vnoise(this.tNoise * k, s) - 0.5) * 2;
     const turbRoll = (tn(0.5, 3) * 0.7 + tn(1.7, 7) * 0.3) * this.turb * 6;
     const turbVs = (tn(0.4, 11) * 0.7 + tn(1.3, 13) * 0.3) * this.turb * 900;
@@ -148,7 +149,8 @@ export class Aircraft {
       bankCmd = clamp(dh * 1.4, -bankLim, bankLim);
       const evade = ap.mode === 'EVADE';
       maxP = (evade ? 24 : 4.5) * lim.rollAuth;
-      pAcc = evade ? 40 : 3.2;
+      // выход из энергичного манёвра: ЭДСУ гасит угловую скорость решительнее
+      pAcc = evade ? 40 : Math.abs(this.p) > maxP + 1 || Math.abs(this.bank) > bankLim + 8 ? 22 : 3.2;
       kp = evade ? 1.6 : 0.75;
       if (lim.law === 'ALTERNATE') { maxP *= 0.7; pAcc *= 0.7; }
     }
@@ -162,6 +164,11 @@ export class Aircraft {
     const residual = Math.sign(bias) * Math.max(0, Math.abs(bias) - trimCap);
     this.p += (residual * 0.6 + turbRoll) * dt;
     this.bank = clamp(this.bank + this.p * dt, -85, 85);
+    // защита ЭДСУ: крен не больше того, что выдерживает планер по перегрузке
+    if (lim.law !== 'DIRECT') {
+      const prot = Math.acos(1 / Math.max(1.05, lim.maxG * 0.96)) / DEG;
+      if (Math.abs(this.bank) > prot) { this.bank = Math.sign(this.bank) * prot; if (Math.sign(this.p) === Math.sign(this.bank)) this.p = 0; }
+    }
 
     // ---------- рыскание: асимметрия тяги и раскачка ----------
     const thr = sys.thrustAvail();

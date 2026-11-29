@@ -31,25 +31,42 @@ export class Comms {
     let at = now + delay * 1000;
     const prev = this.lastAt[msg.from] || 0;
     if (at < prev + 700) at = prev + 700 + rnd() * 400;
-    // напарник не тараторит: неважные реплики — с паузой, фоновые — отбрасываются при болтовне
-    if (msg.kind === 'crew' && (msg.prio ?? 1) <= 1) {
+    // экипаж говорит по очереди, не перебивая: порядок реплик сохраняется
+    // (цепочка «сигнал → угроза → манёвр» не должна перемешаться);
+    // фоновые реплики отбрасываются, если и так много разговоров
+    if (msg.kind === 'crew' || msg.kind === 'station') {
+      const pr = msg.prio ?? 1;
       const lastCrew = this.lastAt.__crew || 0;
-      if ((msg.prio ?? 1) === 0 && now - lastCrew < 20000) return;
-      if (at < lastCrew + 2500) at = lastCrew + 2500;
+      if (pr === 0 && now - lastCrew < 20000) return;
+      const gap = pr >= 3 ? 0 : pr === 2 ? 1300 : 2300;
+      if (pr < 3 && at < lastCrew + gap) at = lastCrew + gap;
+      this.lastAt.__crew = Math.max(lastCrew, at);
     }
     this.lastAt[msg.from] = at;
-    if (msg.kind === 'crew') this.lastAt.__crew = at;
     this.queue.push({ msg, at });
   }
 
-  // реплика напарника (внутренняя связь)
-  crew(text, prio = 1, src = 'crew') {
-    const k = text.slice(0, 60);
+  // реплика члена экипажа (внутренняя связь)
+  crew(text, prio = 1, who = null) {
+    const k = (who?.key || '') + text.slice(0, 60);
     const now = performance.now();
     if (this.recent.has(k) && now - this.recent.get(k) < 12000) return;
     this.recent.set(k, now);
-    const from = this.G.copilot ? this.G.copilot.name : 'Напарник';
-    this.enqueue({ from, kind: 'crew', text, prio, src }, prio >= 3 ? 0.05 : 0.35 + rnd() * 0.6);
+    const m = who || this.G.crew?.speaker('pilot');
+    const to = m?.activity?.to;
+    this.enqueue({ from: m ? m.name : 'Экипаж', role: m?.key, voice: m?.voice, to: to && to !== m ? to.addr : null, kind: 'crew', text, prio }, prio >= 3 ? 0.05 : 0.35 + rnd() * 0.6);
+    if (m?.activity) m.activity.to = null;
+  }
+
+  // подсказка автоматики поста игрока (речевой информатор)
+  station(who, text, prio = 1) {
+    const k = 'st' + text.slice(0, 60);
+    const now = performance.now();
+    if (this.recent.has(k) && now - this.recent.get(k) < 15000) return;
+    this.recent.set(k, now);
+    // автоматика не говорит «я наблюдаю» — это делает человек
+    const t = text.replace(/,? (но )?я наблюдаю/g, '').replace(/,? (я )?присматриваю/g, '').replace(/ (—|,) (наблюдаю|слежу)\./g, '.').replace(/ Слежу\./g, '').replace(/ Разбираюсь\./g, '');
+    this.enqueue({ from: `Пост · ${who.short}`, role: who.key, kind: 'station', text: t, prio }, prio >= 3 ? 0.05 : 0.4);
   }
 
   incoming(call, text, opt = {}) {
@@ -95,7 +112,8 @@ export class Comms {
       pendingPref: pend && (!(G.decisions.length || G.proposals.length) || pend.lastSaid > Math.max(G.decisions[G.decisions.length - 1]?.t0 ?? -1, G.proposals[G.proposals.length - 1]?.t0 ?? -1)) ? 'ally' : 'copilot',
     };
     const p = parse(text, ctx);
-    const toLabel = p.to[0] === 'copilot' ? (G.copilot?.name || 'экипаж') : p.to[0] === 'all' ? 'всем' : p.to[0] === 'command' ? 'Центр' : (G.allies.get(p.to[0])?.call || p.to[0]);
+    const cr = p.crewRole && G.crew?.by[p.crewRole];
+    const toLabel = p.to[0] === 'copilot' ? (cr && !cr.isPlayer ? cr.name : 'экипажу') : p.to[0] === 'all' ? 'всем' : p.to[0] === 'command' ? 'Центр' : (G.allies.get(p.to[0])?.call || p.to[0]);
     this.push({ from: 'Вы', to: toLabel, kind: 'player', text });
     G.bus.emit('playerSaid', p);
     G.dispatch(p);

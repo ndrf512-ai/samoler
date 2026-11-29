@@ -12,7 +12,7 @@ import { Enemy, enemyPosture, makeObject } from './enemy.js';
 import { Allies } from './allies.js';
 import { Combat } from './combat.js';
 import { Comms } from './comms.js';
-import { Copilot } from './copilot.js';
+import { Crew } from './crew/crew.js';
 import { CORRIDORS, GEN_EMERG, scoreMission } from './missions.js';
 import { dispatchAllies, dispatchCommand } from './orders.js';
 import { KINDS } from './catalog.js';
@@ -43,7 +43,8 @@ export function createGame(career, mission, plan, hooks = {}) {
   G.intel = new Intel(G, career.intelMap);
   G.combat = new Combat(G);
   G.comms = new Comms(G);
-  G.crewSay = (text, prio = 1) => G.comms.crew(text, prio);
+  // реплика экипажа «от роли»: если роль у игрока — скажет кто-то из ИИ
+  G.crewSay = (text, prio = 1, role = 'pilot') => (G.crew ? G.crew.say(text, prio, role) : G.comms.crew(text, prio));
 
   // объекты мира: постоянный порядок боя + объекты задания
   G.objects = career.oob.map((p) => makeObject(p.kind, p.x, p.y, { id: p.id, persistent: true, props: { moved: p.moved } }));
@@ -77,7 +78,8 @@ export function createGame(career, mission, plan, hooks = {}) {
   }
 
   G.allies = new Allies(G, career.crews, plan.pkg);
-  G.copilot = new Copilot(G, career.playerRole);
+  G.crew = new Crew(G, career.playerRole);
+  G.copilot = G.crew; // совместимость со старым API «напарника»
   G.mission = mission;
 
   // маршрут
@@ -91,7 +93,7 @@ export function createGame(career, mission, plan, hooks = {}) {
 
   wireGame(G);
   // вступительные реплики
-  G.timers.push({ t: 0.5, fn: () => G.crewSay(introLine(G), 2) });
+  introLines(G);
   G.timers.push({ t: 6, fn: () => { const lead = G.allies.alive().find((f) => f.role === 'fighter' && f.def.lead); if (lead) G.allies.radio(lead, lead.style === 'veteran' ? 'Сирин, Сокол на месте. Прикрываем ворота, без нужды не светимся.' : 'Гром на связи! Если что — зовите.'); } });
   G.timers.push({ t: 12, fn: () => { const aw = G.allies.alive().find((f) => f.role === 'awacs'); if (aw) G.allies.radio(aw, 'Око на станции. Воздушная обстановка спокойная, веду.'); } });
   if (posture.notes.length) G.timers.push({ t: 20, fn: () => G.comms.command(`Разведсводка: ${posture.notes.join(' ')}`) });
@@ -116,12 +118,25 @@ function targetPoint(m) {
   return { x: a.x, y: a.y - 10 };
 }
 
-function introLine(G) {
-  const m = G.mission, w = G.weather;
+// Экипаж докладывает о готовности — каждый за себя
+function introLines(G) {
+  const m = G.mission, w = G.weather, crew = G.crew;
   const time = w.night() > 0.6 ? 'Ночь' : w.sun().el * 57.3 < 8 ? (w.clock > 12 ? 'Закат' : 'Рассвет') : 'День';
-  const cp = G.copilot;
-  const who = cp.role === 'operator' ? 'Задняя кабина на связи' : 'Передняя кабина на связи';
-  return `${who}. ${time}, эшелон тридцать один, все системы в норме. Задание «${m.code}» — ${m.title.toLowerCase()}. До линии около ${Math.round(dist(G.ac.x, G.ac.y, m.corridorX, borderY(m.corridorX)))} км. ${cp.role === 'pilot' ? 'Самолёт веду я, разведка на тебе.' : 'Самолёт твой, разведку и связь беру на себя.'}`;
+  const P = crew.pilot, R = crew.recon, C = crew.combat;
+  const toLine = Math.round(dist(G.ac.x, G.ac.y, m.corridorX, borderY(m.corridorX)));
+  const lines = [
+    [P, `${P.isPlayer ? 'Экипаж, командир на связи' : 'Экипаж, проверка связи. Пилот'}. ${time}, эшелон тридцать один, двигатели в норме. Задание «${m.code}» — ${m.title.toLowerCase()}. До линии около ${toLine} км.`],
+    [R, `Разведка на связи. РТР и анализатор работают, камеры и тепловизор в готовности, навигация точная.`],
+    [C, `Защита на связи. СПО и MAWS работают, ловушки ${G.sys.cm.chaff} и ${G.sys.cm.flares}, РЭП в резерве.`],
+  ];
+  let t = 0.5;
+  for (const [who, text] of lines) {
+    if (who.isPlayer) continue;
+    G.timers.push({ t, fn: () => who.say(text, 2) });
+    t += 3;
+  }
+  const me = crew.me;
+  G.timers.push({ t: t + 1, fn: () => crew.speaker('pilot').say(`${me.call}, ${me.key === 'pilot' ? 'самолёт ваш. Мы — по своим постам.' : me.key === 'recon' ? 'разведка на тебе. Мы ведём машину и прикрываем.' : 'защита на тебе. Я веду, Ильина слушает эфир.'}`, 1) });
 }
 
 function wireGame(G) {
@@ -145,7 +160,7 @@ function wireGame(G) {
       const m = G.mission, a = m.type === 'airspace' ? m.station : m.aoi;
       const r = m.type === 'base' ? 75 : m.type === 'fleet' ? 85 : m.type === 'airspace' ? 30 : a.r + 20;
       G.ac.orbitAt(a.x, a.y, r, 1);
-      G.crewSay(`Мы в районе задания. Встаю в круг радиусом ${Math.round(r)} км. Работаем.`, 1);
+      G.crewSay(`Мы в районе задания. Встаю в круг радиусом ${Math.round(r)} км. Работаем.`, 1, 'pilot');
     }
     if (wp.home) startApproach(G, wp.airfield || null);
   });
@@ -189,8 +204,8 @@ function missionEvent(G, e) {
       id: 'retask', title: 'Экстренная перенацелка',
       text: `Центр: ${em.text} Это ${Math.round(dist(G.ac.x, G.ac.y, m.emergency.x, m.emergency.y))} км от нас. Идём сейчас или закончим текущую задачу?`,
       options: [
-        { label: 'Идём немедленно', kw: /идем|сейчас|немедл|да/, act: () => { G.ac.directTo(m.emergency.x, m.emergency.y, 'ЭКСТР.'); G.crewSay('Разворачиваемся на новый район. Вот тебе и спокойный вечер.'); } },
-        { label: 'Сначала закончим текущее', kw: /законч|снача|потом/, act: () => G.crewSay('Понял. Но время идёт — сорок минут.') },
+        { label: 'Идём немедленно', kw: /идем|сейчас|немедл|да/, act: () => { G.ac.directTo(m.emergency.x, m.emergency.y, 'ЭКСТР.'); G.crewSay('Разворачиваемся на новый район. Вот тебе и спокойный вечер.', 1, 'pilot'); } },
+        { label: 'Сначала закончим текущее', kw: /законч|снача|потом/, act: () => G.crewSay('Понял. Но время идёт — сорок минут.', 1, 'pilot') },
       ],
       timeout: 40, def: 0,
     });
@@ -202,8 +217,8 @@ function missionEvent(G, e) {
     a.em.on = false; a.missiles = 0; a.ghost = true;
     G.career.enemy.hunterSeen = true;
     const aw = G.allies.alive().find((f) => f.role === 'awacs');
-    G.timers.push({ t: G.t + 30, fn: () => { if (aw) G.allies.radio(aw, 'Сирин, у тебя на хвосте отметка. Тип неизвестен, скорость очень высокая, РЛС не излучает. Держится на сорока пяти — как будто изучает тебя.'); else G.crewSay('ИК-канал: на шести часах кто-то есть. Держится на дистанции. Не нравится мне это.', 2); } });
-    G.timers.push({ t: G.t + 75, fn: () => G.crewSay('Это не обычный перехватчик. Похоже, у них появилось что-то новое — специально под нас.', 2) });
+    G.timers.push({ t: G.t + 30, fn: () => { if (aw) G.allies.radio(aw, 'Сирин, у тебя на хвосте отметка. Тип неизвестен, скорость очень высокая, РЛС не излучает. Держится на сорока пяти — как будто изучает тебя.'); else G.crewSay('ИК-канал: на шести часах кто-то есть. Держится на дистанции. Не нравится мне это.', 2, 'combat'); } });
+    G.timers.push({ t: G.t + 75, fn: () => G.crewSay('Это не обычный перехватчик. Похоже, у них появилось что-то новое — специально под нас.', 2, 'combat') });
   }
 }
 
@@ -214,7 +229,7 @@ function decide(G, d) {
   d.left = d.timeout ?? 30;
   G.decisions.push(d);
   G.bus.emit('decision', d);
-  G.crewSay(`${d.title}. ${d.text}`, 2);
+  G.crew.sayAs(d.fromRole || 'pilot', `${d.title}. ${d.text}`, 2);
   if (G.timeScale > 1) { G.timeScale = 1; G.bus.emit('timeScale', 1); }
 }
 // ---------- предложения напарника (согласиться / отказаться) ----------
@@ -224,13 +239,13 @@ function propose(G, p) {
   p.left = p.timeout ?? 25;
   G.proposals.push(p);
   G.bus.emit('proposal', p);
-  G.crewSay(p.text, 2);
+  G.crew.sayAs(p.fromRole || 'pilot', p.text, 2);
 }
 function resolveProposal(G, p, yes, auto = false) {
   const i = G.proposals.indexOf(p);
   if (i < 0) return;
   G.proposals.splice(i, 1);
-  if (auto) G.crewSay(yes ? 'Ответа нет — делаю, как предложил.' : 'Ответа нет — оставляю как есть.', 1);
+  if (auto) G.crew.sayAs(p.fromRole || 'pilot', yes ? 'Ответа нет — делаю, как предложил.' : 'Ответа нет — оставляю как есть.', 1);
   try { (yes ? p.accept : p.decline)?.(); } catch (e) { console.error(e); }
   G.bus.emit('proposalDone', { p, accepted: yes, auto });
 }
@@ -240,7 +255,7 @@ function resolveDecision(G, d, idx, auto = false) {
   if (i < 0) return;
   G.decisions.splice(i, 1);
   const o = d.options[idx] || d.options[d.def || 0];
-  if (auto) G.crewSay(`Решения нет — выбираю: «${o.label}».`, 2);
+  if (auto) G.crew.say(`Решения нет — выбираю: «${o.label}».`, 2, d.fromRole || 'pilot');
   try { o.act?.(); } catch (e) { console.error(e); }
   d.onDone?.();
   d.auto = auto;
@@ -256,7 +271,7 @@ function dispatch(G, p) {
     const idx = d.options.findIndex((o) => o.kw && o.kw.test(p.norm));
     if (idx >= 0) { G.resolveDecision(d, idx); return; }
   }
-  if (to === 'copilot') G.copilot.handle(p);
+  if (to === 'copilot') G.crew.handle(p);
   else if (to === 'command') dispatchCommand(G, p);
   else dispatchAllies(G, p);
 }
@@ -274,7 +289,7 @@ function step(G, dt) {
   G.allies.update(dt);
   G.combat.update(dt);
   G.comms.update(dt);
-  G.copilot.update(dt, 0);
+  G.crew.update(dt, 0);
   // таймеры
   if (G.timers.length) {
     const due = G.timers.filter((x) => x.t <= G.t);
@@ -337,9 +352,9 @@ function airTraffic(G, dt) {
     G.decide({
       id: 'hourly', title: 'Ежечасный доклад', text: `Час в зоне. Зафиксировано целей: ${G.airLog.size}. Передать сводку?`,
       options: [
-        { label: 'Передать через «Око»', kw: /перед|да|око/, act: () => { const r = G.intel.startReport('relay'); if (!r.ok) { G.comms.losTx = 3; } G.airReports++; G.crewSay('Сводка ушла.'); } },
-        { label: 'Пропустить', kw: /нет|пропус/, act: () => G.crewSay('Пропускаем.') },
-      ], timeout: 30, def: 0,
+        { label: 'Передать через «Око»', kw: /перед|да|око/, act: () => { const r = G.intel.startReport('relay'); if (!r.ok) { G.comms.losTx = 3; } G.airReports++; G.crewSay('Сводка ушла.', 1, 'recon'); } },
+        { label: 'Пропустить', kw: /нет|пропус/, act: () => G.crewSay('Пропускаем.', 1, 'recon') },
+      ], timeout: 30, def: 0, fromRole: 'recon',
     });
   }
 }
@@ -349,7 +364,7 @@ function frame(G, dtReal) {
   if (G.paused || G.over) return;
   dtReal = Math.min(dtReal, 0.1);
   G.comms.update(0);
-  G.copilot.update(0, dtReal);
+  G.crew.update(0, dtReal);
   // ограничение ускорения при угрозах
   const danger = G.combat.threatToUs().length || G.sensors.rwr.some((r) => r.lock) || G.decisions.length || G.proposals.length;
   if (danger && G.timeScale > 1) { G.timeScale = 1; G.bus.emit('timeScale', 1); }

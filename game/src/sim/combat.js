@@ -71,9 +71,10 @@ export class Combat {
           m.warned = true;
           this.lastMaws = G.t;
           G.bus.emit('maws', { m, brg: bearing(ac.x, ac.y, m.x, m.y), d });
-          if (this.autoDefense) G.copilot.missileDefense(m);
+          if (this.autoDefense) G.crew.missileDefense(m);
         }
-        if (G.sys.ecmActive && G.sys.ok('ecm') && m.seeker === 'radar') m.ecm = 1;
+        // РЭП действует настолько, насколько её программа соответствует станции наведения
+        if (G.sys.defense.ecmOn && m.seeker === 'radar') m.ecm = Math.min(m.ecm || 1, G.sys.defense.ecmFactor(m.src));
         if (Math.abs(ac.bank) > 40 && d < 10) m.maneuver = Math.max(m.maneuver, G.sys.flightLimits().ctrl);
       }
       if (d < 0.6 || (d < 1.6 && tti < dt * 2)) this.resolve(m);
@@ -106,7 +107,10 @@ export class Combat {
     if (!m.guided) pk *= 0.12;
     if (m.cued) pk *= 0.35; // пуск по целеуказанию без собственного захвата
     pk *= Math.pow(m.seeker === 'radar' ? 0.55 : 0.5, m.cm);
-    if (m.ecm) pk *= 0.6;
+    if (m.ecm) pk *= m.ecm;
+    // буксируемая ловушка уводит радиолокационную ГСН на себя
+    const towed = G.sys.defense.towedOn && m.seeker === 'radar' && m.guided;
+    if (towed && rnd() < 0.55) { m.towed = true; G.sys.defense.loseTowed('приняла ракету на себя'); this.flashes.push({ x: m.x, y: m.y, alt: m.altFt, t: 0, big: false }); G.bus.emit('miss', { m }); return; }
     pk *= 1 - 0.5 * m.maneuver;
     const th = m.src.def?.threat;
     if (th && G.ac.altFt > th.maxAltFt * 0.9) pk *= 0.55;
@@ -188,7 +192,7 @@ export class Combat {
   catastrophic(why) {
     const G = this.G;
     if (G.ac.phase === 'lost') return;
-    G.crewSay('Теряем самолёт! Покидаем! Покидаем!', 3);
+    G.crewSay('Теряем самолёт! Покидаем! Покидаем!', 3, 'pilot');
     G.timers.push({ t: G.t + 2.5, fn: () => this.eject(why) });
   }
 

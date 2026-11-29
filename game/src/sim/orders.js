@@ -143,7 +143,7 @@ export function dispatchAllies(G, p) {
       case 'baseline': {
         if (f.role !== 'stealth') { say('Совместную пеленгацию может дать только «Тень-2».'); break; }
         f.dir = { type: 'baseline', dist: 70, side: sector && sector.rel ? (sector.brg - G.ac.hdg > 0 ? 1 : -1) : 1 };
-        G.copilot.coopDF = true;
+        G.crew.coopDF = true;
         say('Встаю на траверз в семидесяти. Даю свои пеленги — засечки будут мгновенные.');
         break;
       }
@@ -182,13 +182,13 @@ export function dispatchAllies(G, p) {
 
 export function dispatchCommand(G, p) {
   const intents = p.intents.map((i) => i.intent);
-  if (intents.includes('report_tx')) { G.copilot.handle(p); return; }
+  if (intents.includes('report_tx')) { G.crew.handle(p); return; }
   const m = G.mission;
   if (intents.includes('q_mission') || intents.includes('q_signal') || !intents.length) {
     G.comms.command(`Задача прежняя: ${m.title.toLowerCase()}, район — ${G.world.placeName(m.aoi.x, m.aoi.y)}. Ждём данные.`);
     return;
   }
-  if (intents.includes('egress')) { G.comms.command('Решение на отход за командиром экипажа. Берегите машину.'); G.copilot.handle(p); return; }
+  if (intents.includes('egress')) { G.comms.command('Решение на отход за командиром экипажа. Берегите машину.'); G.crew.handle(p); return; }
   G.comms.command('Центр принял.');
 }
 

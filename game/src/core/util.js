@@ -179,6 +179,11 @@ export const clockPos = (relBrg) => {
   const c = Math.round(norm360(relBrg) / 30) % 12;
   return c === 0 ? 12 : c;
 };
+// «на 3 часа», «на 11 часов»
+export const clockStr = (relBrg) => {
+  const c = clockPos(relBrg);
+  return `на ${c} ${c === 1 ? 'час' : c < 5 ? 'часа' : 'часов'}`;
+};
 
 // Склонение числительных: plural(5, 'цель','цели','целей')
 export function plural(n, one, few, many) {

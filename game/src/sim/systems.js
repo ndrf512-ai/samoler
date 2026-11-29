@@ -16,6 +16,7 @@ import { Fuel } from './sys/fuel.js';
 import { Electrical } from './sys/electrical.js';
 import { Hydraulics } from './sys/hydraulics.js';
 import { Cooling } from './sys/cooling.js';
+import { Defense } from './sys/defense.js';
 
 // id, название, код, ответственный, группа, шина, кВт, тепло кВт, отсек, приоритет сброса (1 — никогда)
 const DEFS = [
@@ -92,6 +93,7 @@ export class Systems {
     this.fcsCh = 3;
     this.gentle = false;
     this.power = { supply: 120, demand: 50, g1: 60, g2: 60, apu: 0, backup: 0 };
+    this.defense = new Defense(this);
     this.history = [];
     this._t = 0;
   }
@@ -126,6 +128,7 @@ export class Systems {
     if (s.temp > 0.85) e *= clamp(1 - (s.temp - 0.85) * 3, 0.2, 1);
     if (s.fault && s.fault.sev === 'degraded') e *= 0.55;
     if (this.cooling.limitLoad && s.group === 'sens') e *= 0.6;
+    if (s.lowPower) e *= 0.65;
     return e;
   }
   setMode(id, mode) {
@@ -168,11 +171,11 @@ export class Systems {
     const before = u.health;
     u.health = clamp(u.health - s, 0, 1);
     if (u.health <= 0.15 && before > 0.15) {
-      u.fault = { sev: 'fail', text: why || 'отказ' };
+      u.fault = { sev: 'fail', text: why || 'отказ' }; u.faultN = (u.faultN || 0) + 1;
       this.raise(`u_${id}`, u.prio <= 1 ? 'warning' : 'caution', `${u.short} ОТКАЗ`, 'auto', { area: u.group });
       this.auto(`${u.name}: отказ${why ? ` (${why})` : ''}. ${this.backupText(id)}`, { level: u.prio <= 1 ? 'warning' : 'caution', area: u.group });
     } else if (u.health < 0.55 && before >= 0.55) {
-      u.fault = { sev: 'degraded', text: 'работает с ограничениями' };
+      u.fault = { sev: 'degraded', text: 'работает с ограничениями' }; u.faultN = (u.faultN || 0) + 1;
       this.raise(`u_${id}`, 'caution', `${u.short} ДЕГРАДАЦИЯ`, 'auto', { area: u.group });
       this.auto(`${u.name} работает с ограничениями. ${this.backupText(id)}`, { level: 'caution', area: u.group });
     }
@@ -249,6 +252,16 @@ export class Systems {
     if (this.satTx > 0) this.satTx = Math.max(0, this.satTx - dt);
     // топливо кончилось
     if (this.fuel.kg <= 0) for (const x of e) if (x.run) this.engines.flameout(x.i, 'топливо выработано');
+    // нестабильная станция на полной мощности постепенно выгорает
+    this._wearT = (this._wearT || 0) + dt;
+    if (this._wearT > 5) {
+      this._wearT = 0;
+      for (const id of ['radar', 'ecm', 'irs', 'esm']) {
+        const u = this.by[id];
+        const busy = id === 'radar' ? G.sensors?.sarActive : id === 'ecm' ? this.ecmActive : u.mode === 'on';
+        if (u.fault?.sev === 'degraded' && !u.lowPower && busy) this.hurtUnit(id, 0.008, 'выгорел на полной мощности');
+      }
+    }
     // редкие случайные сбои (чаще при износе и повреждениях)
     if (rnd() < dt * (0.00003 + this.damageLevel * 0.0003)) this.randomFault();
   }
@@ -270,7 +283,8 @@ export class Systems {
     const s = pickOne(cands);
     if (!s) return;
     s.health = clamp(s.health - 0.25 - rnd() * 0.2, 0.2, 1);
-    s.fault = { sev: 'degraded', text: 'сбой' };
+    s.fault = { sev: 'degraded', text: pickOne(['плавает мощность передатчика', 'сбоит модуль обработки', 'перегрев выходного каскада', 'нестабильный опорный генератор']) };
+    s.faultN = (s.faultN || 0) + 1;
     this.raise(`u_${s.id}`, 'caution', `${s.short} СБОЙ`, 'auto', { area: s.group });
     this.auto(`Диагностика: сбой — ${s.name.toLowerCase()}. Перезапускаю модуль.`, { level: 'info', area: s.group });
     this.G.timers.push({ t: this.G.t + 10, fn: () => {
@@ -294,7 +308,7 @@ export class Systems {
       maxBank, ctrl, law, maxG: Math.min(ae.maxG, law === 'DIRECT' ? 2 : 3.2),
       rollAuth: ae.rollAuth * ctrl, pitchAuth: ae.pitchAuth * ctrl, yawAuth: ae.yawAuth * ctrl,
       yawStab: ae.yawStab, sas: this.sasOk(), apOk: this.ok('ap') && law !== 'DIRECT', atOk: this.ok('ap'),
-      rollBias: ae.rollBias, drag: ae.drag, ceilingLoss: ae.ceilingLoss,
+      rollBias: ae.rollBias, drag: ae.drag + (this.defense?.towedOn ? 0.02 : 0), ceilingLoss: ae.ceilingLoss,
     };
   }
 
@@ -320,9 +334,9 @@ export class Systems {
   }
   emissions() {
     const out = [];
-    if (this.G.sensors?.sarActive) out.push({ src: 'radar', band: 'X', pwr: this.up.lpi ? 0.45 : 1 });
+    if (this.G.sensors?.sarActive) out.push({ src: 'radar', band: 'X', pwr: (this.up.lpi ? 0.45 : 1) * (this.by.radar.lowPower ? 0.5 : 1) });
     if (this.ok('wxr') && this.by.wxr.mode === 'on') out.push({ src: 'wxr', band: 'X', pwr: 0.25 });
-    if (this.ecmActive && this.ok('ecm')) out.push({ src: 'ecm', band: 'X', pwr: 0.9 });
+    if (this.ecmActive && this.ok('ecm')) out.push({ src: 'ecm', band: this.defense.program.band || 'X', pwr: (this.defense.program.band ? 0.6 : 0.9) * (this.by.ecm.lowPower ? 0.6 : 1) });
     if (this.satTx > 0) out.push({ src: 'satcom', band: 'Ku', pwr: this.up.satlpi ? 0.15 : 0.4 });
     if (this.G.comms?.losTx > 0) out.push({ src: 'comms', band: 'UHF', pwr: 0.12 });
     return out;

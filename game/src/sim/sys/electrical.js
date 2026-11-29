@@ -158,8 +158,8 @@ export class Electrical {
     if (to === 'EMERG') {
       const G = sys.G;
       sys.escalate({ id: 'emerpower', title: 'Аварийное питание', area: 'electrical', text: 'Живём от аккумулятора. Разведкомплекс обесточен. Нужно домой или к ближайшему аэродрому, пока есть заряд.', options: [
-        { label: 'Аварийная посадка на ближайшем аэродроме', kw: /посад|аэродр|ближ/, act: () => G.copilot.emergencyLanding() },
-        { label: 'Домой по прямой', kw: /домой|баз/, act: () => G.copilot.prepareEgress(true) },
+        { label: 'Аварийная посадка на ближайшем аэродроме', kw: /посад|аэродр|ближ/, act: () => G.crew.emergencyLanding() },
+        { label: 'Домой по прямой', kw: /домой|баз/, act: () => G.crew.prepareEgress(true) },
       ], timeout: 30, def: 0 });
     }
   }

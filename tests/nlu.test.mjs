@@ -40,17 +40,33 @@ const cases = [
   ['ограничь нагрузку на охлаждение', 'copilot', ['cool_limit']],
   ['садимся на ближайший аэродром', 'copilot', ['emerg_land']],
   ['что с самолётом?', 'copilot', ['dmg_report']],
+  // три члена экипажа: обращение по имени и должности
+  ['Ильина, запеленгуй источник', 'copilot', ['triangulate'], undefined, 'recon'],
+  ['Штурман, что за сигнал?', 'copilot', ['analyze'], undefined, 'recon'],
+  ['Гордеев, готовь защиту', 'copilot', ['def_ready'], undefined, 'combat'],
+  ['Оператор, выпусти буксируемую ловушку', 'copilot', ['towed_on'], undefined, 'combat'],
+  ['Ветров, курс 270', 'copilot', ['hdg'], undefined, 'pilot'],
+  ['Командир, меняй курс вправо на 20', 'copilot', ['hdg'], undefined, 'pilot'],
+  ['Экипаж, проверка систем', 'copilot', ['sys_check'], undefined, null],
+  ['отстрели ловушки', 'copilot', ['cm_drop']],
+  ['настрой РЭП под эту станцию', 'copilot', ['ecm_tune']],
+  ['пуск ракеты самообороны', 'copilot', ['aam_fire']],
+  ['какие угрозы?', 'copilot', ['q_threats']],
+  ['убери буксируемую ловушку', 'copilot', ['towed_off']],
+  ['РЛС на пониженную мощность', 'copilot', ['radar_power']],
+  ['Сокол-1, отожми их от нас', 'sokol1', ['keep_away']],
 ];
 let fail = 0;
-for (const [txt, to, intents, brg] of cases) {
+for (const [txt, to, intents, brg, role] of cases) {
   const p = parse(txt, { hdg: 0, defaultTo: 'copilot', lastAlly: 'sokol1', pendingAlly: 'sokol1', pendingPref: 'ally' });
   const got = p.intents.map((i) => i.intent);
   const okTo = !to || p.to[0] === to;
   const okI = intents.every((x) => got.includes(x));
   const okB = brg === undefined || (p.sector && p.sector.brg === brg);
-  const ok = okTo && okI && okB;
+  const okR = role === undefined || p.crewRole === role;
+  const ok = okTo && okI && okB && okR;
   if (!ok) fail++;
-  console.log(ok ? 'OK  ' : 'FAIL', JSON.stringify(txt), '->', p.to.join(','), got.join(','), p.sector ? `brg=${p.sector.brg}` : '', p.intents.find(i=>i.alt)?.alt || '');
+  console.log(ok ? 'OK  ' : 'FAIL', JSON.stringify(txt), '->', p.to.join(','), got.join(','), p.sector ? `brg=${p.sector.brg}` : '', p.intents.find(i=>i.alt)?.alt || '', p.crewRole ? `@${p.crewRole}` : '');
 }
 console.log(normalize('Набери высоту до шестидесяти пяти тысяч'), '|', normalize('тридцать одна тысяча'));
 console.log(fail ? `${fail} FAILED` : 'ALL OK');

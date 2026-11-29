@@ -69,8 +69,10 @@ export class Sensors {
     const G = this.G, sys = G.sys, ac = G.ac;
     const eff = sys.eff('esm');
     if (eff <= 0) return;
-    const sens = (G.career.up.esm ? 1.3 : 1) * eff;
-    const sigma = (G.career.up.esm ? 0.5 : 0.8) / Math.max(0.3, eff);
+    // своя РЭП глушит собственную РТР; болтанка размывает пеленг
+    const jamSelf = sys.defense ? sys.defense.esmPenalty() : 1;
+    const sens = (G.career.up.esm ? 1.3 : 1) * eff * jamSelf;
+    const sigma = (G.career.up.esm ? 0.5 : 0.8) / Math.max(0.3, eff) * (1 + ac.turb * 1.4) / Math.sqrt(jamSelf);
     const own = this.ownPos();
     for (const src of this.allEmitters()) {
       const { em } = src;
@@ -109,7 +111,7 @@ export class Sensors {
       if (!src.air && (!last || (G.t - last.t > 4 && dist(last.x, last.y, own.x, own.y) > 1.2))) {
         tr.lines.push({ x: own.x, y: own.y, brg: meas, t: G.t });
         // совместная пеленгация: второй секретный самолёт даёт свою линию
-        const mate = G.copilot?.coopDF && G.allies.flights.find((f) => f.role === 'stealth' && !f.lost && f.dir.type === 'baseline');
+        const mate = G.crew?.coopDF && G.allies.flights.find((f) => f.role === 'stealth' && !f.lost && f.dir.type === 'baseline');
         if (mate && dist(mate.x, mate.y, src.x, src.y) < range) {
           tr.lines.push({ x: mate.x, y: mate.y, brg: bearing(mate.x, mate.y, src.x, src.y) + G.r.gauss() * sigma, t: G.t, coop: true });
         }
@@ -126,7 +128,7 @@ export class Sensors {
       if (src.air) tr.lines = [{ x: own.x, y: own.y, brg: meas, t: G.t }];
     }
     // анализ сигналов
-    const elint = sys.eff('elint') * (sys.ok('mc') ? 1 : 0.35) * (sys.ok('aia') ? 1.5 : 1) * (G.career.up.aia ? 1.3 : 1);
+    const elint = sys.eff('elint') * (sys.ok('mc') ? 1 : 0.35) * (sys.ok('aia') ? 1.5 : 1) * (G.career.up.aia ? 1.3 : 1) * (sys.defense?.ecmOn ? 0.6 : 1);
     for (const tr of this.tracks) {
       const active = G.t - tr.lastHeard < 12;
       if (tr.wasOn !== active) { tr.onTransitions++; tr.wasOn = active; tr.activity.push({ t: G.t, on: active }); }
@@ -235,7 +237,8 @@ export class Sensors {
 
   rangeOf(type) {
     const alt = this.G.ac.altKm;
-    return { sar: 150, eo: 18 + alt * 1.0, lorop: 42 + alt * 2.6, flir: 28 + alt * 1.3 }[type];
+    const low = this.G.sys.by.radar.lowPower ? 0.72 : 1;
+    return { sar: 150 * low, eo: 18 + alt * 1.0, lorop: 42 + alt * 2.6, flir: 28 + alt * 1.3 }[type];
   }
 
   startTask(type, x, y, target = null, by = 'player') {
@@ -258,7 +261,7 @@ export class Sensors {
   stopSar(why) {
     const had = this.tasks.some((t) => t.type === 'sar');
     this.tasks = this.tasks.filter((t) => t.type !== 'sar');
-    if (had && why) this.G.crewSay(`РСА остановлена: ${why}.`, 1);
+    if (had && why) this.G.crewSay(`РСА остановлена: ${why}.`, 1, 'recon');
   }
 
   updateTasks(dt) {
@@ -269,6 +272,7 @@ export class Sensors {
       const d = dist(G.ac.x, G.ac.y, t.x, t.y);
       if (d > this.rangeOf(t.type) * 1.08) { t.failed = 'цель вышла из зоны'; t.done = true; continue; }
       if (t.type === 'sar' && G.sys.emcon >= 2) { t.failed = 'радиомолчание'; t.done = true; continue; }
+      t.turbAcc = (t.turbAcc || 0) + G.ac.turb * dt;
       if (t.t >= t.dur) { this.completeTask(t); t.done = true; }
     }
     const fin = this.tasks.filter((t) => t.done);
@@ -287,6 +291,9 @@ export class Sensors {
     if (t.type === 'eo' || t.type === 'lorop') q = G.weather.opticalQuality(ac.x, ac.y, ac.altFt, t.x, t.y);
     if (t.type === 'flir') q = G.weather.irQuality(ac.x, ac.y, ac.altFt, t.x, t.y);
     const eff = sys.eff({ sar: 'radar', eo: 'eo', lorop: 'lorop', flir: 'flir' }[t.type]) || 0.5;
+    // болтанка смазывает кадр (у РСА — компенсация движения справляется лучше)
+    t.blur = clamp((t.turbAcc || 0) / Math.max(1, t.t), 0, 1);
+    q *= 1 - t.blur * (t.type === 'sar' ? 0.25 : 0.65);
     const d = dist(ac.x, ac.y, t.x, t.y);
     const rangeF = clamp(1.25 - d / this.rangeOf(t.type), 0.3, 1);
     for (const o of G.objects) {

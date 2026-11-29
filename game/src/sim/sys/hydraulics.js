@@ -73,8 +73,8 @@ export class Hydraulics {
       this._bothWarned = true;
       sys.raise('hydboth', 'warning', 'ГИДРАВЛИКА — ОБА КОНТУРА', 'semi', { area: 'hydraulics' });
       sys.escalate({ id: 'hydboth', title: 'Отказ гидравлики', area: 'hydraulics', text: 'Оба контура без давления. Рули работают от аккумулятора и авторотации — управление очень вялое. Нужны малые крены и снижение скорости.', options: [
-        { label: 'Щадящий режим, домой', kw: /домой|щад|уход/, act: () => { sys.gentle = true; sys.G.copilot.prepareEgress(true); } },
-        { label: 'Аварийная посадка на ближайшем аэродроме', kw: /посад|аэродр/, act: () => sys.G.copilot.emergencyLanding() },
+        { label: 'Щадящий режим, домой', kw: /домой|щад|уход/, act: () => { sys.gentle = true; sys.G.crew.prepareEgress(true); } },
+        { label: 'Аварийная посадка на ближайшем аэродроме', kw: /посад|аэродр/, act: () => sys.G.crew.emergencyLanding() },
       ], timeout: 30, def: 0 });
     }
   }
