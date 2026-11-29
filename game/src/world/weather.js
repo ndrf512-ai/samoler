@@ -16,7 +16,7 @@ export class Weather {
     const r = makeRng(seed);
     this.r = r;
     this.clock = opts.hour ?? 18.2;
-    this.coverage = opts.coverage ?? r.range(0.25, 0.75); // нижняя облачность
+    this.coverage = opts.coverage ?? r.range(0.2, 0.62); // нижняя облачность
     this.deckAlt = opts.deckAlt ?? r.range(1.8, 3.6); // км
     this.windDir = r.range(200, 320);
     this.windKts = r.range(40, 110);

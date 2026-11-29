@@ -16,7 +16,7 @@ const $ = (id) => document.getElementById(id);
 
 class App {
   constructor() {
-    this.settings = Object.assign({ voice: true, radioVoice: false, volume: 0.7, quality: 'mid', mfd: 1, flood: 0.5 }, Store.loadSettings());
+    this.settings = Object.assign({ voice: true, radioVoice: false, volume: 0.7, quality: 'mid', mfd: 1, flood: 0.5, gfx: 'auto', gfxAutoCompat: false }, Store.loadSettings());
     this.audio = new Audio();
     this.voice = new Voice();
     this.mode = 'boot';
@@ -45,6 +45,8 @@ class App {
     window.addEventListener('resize', () => this.resize());
     this.bindInput();
     this.ambient();
+    this.applySettings();
+    this.whiteCheckAt = performance.now() + 5000;
     $('loading').classList.add('hidden');
     this.screens.title();
     this.mode = 'title';
@@ -68,6 +70,10 @@ class App {
     this.pr = s.quality === 'low' ? 0.85 : s.quality === 'mid' ? Math.min(dpr, 1.35) : Math.min(dpr, 2);
     if (this.renderer) { this.renderer.setPixelRatio(this.pr); this.resize(); }
     this.cockpit?.setQuality(s.quality);
+    // режим совместимости графики: вручную или по самопроверке кадра
+    const compat = s.gfx === 'compat' || (s.gfx === 'auto' && s.gfxAutoCompat);
+    this.cockpit?.setCompat(compat);
+    if (this.renderer) this.renderer.toneMappingExposure = compat ? 0.9 : 1.0;
   }
 
   resize() {
@@ -85,7 +91,7 @@ class App {
     const m = generateMission(c, { type: 'elint' });
     const G = createGame(c, m, { window: 'dusk', corridor: 0, pkg: ['sokol1', 'sokol2'] });
     G.weather.clock = 18.7;
-    G.weather.coverage = 0.55;
+    G.weather.coverage = 0.3;
     G.ac.x = 210; G.ac.y = 70; G.ac.altFt = 31000; G.ac.hdg = 280;
     G.ac.orbitAt(230, 75, 45, -1);
     G.settings = this.settings;
@@ -183,6 +189,7 @@ class App {
     this.w3d.setAircraft(G);
     this.cockpit.setSeat(c.playerRole);
     this.cockpit.recenter();
+    this.whiteCheckAt = performance.now() + 6000;
     this.screens.hide();
     this.hud.start(G);
     this.mode = 'flight';
@@ -255,6 +262,32 @@ class App {
     this.w3d.render(cam);
     r.clearDepth();
     cp.render();
+    if (this.whiteCheckAt && performance.now() > this.whiteCheckAt) this.whiteCheck();
+  }
+
+  // Самопроверка: если кадр почти целиком белый — на этом телефоне сложное
+  // освещение рисуется неправильно; включаем режим совместимости.
+  whiteCheck() {
+    this.whiteCheckAt = null;
+    const s = this.settings;
+    if (s.gfx !== 'auto') return;
+    try {
+      const gl = this.renderer.getContext();
+      const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      const px = new Uint8Array(4);
+      let white = 0, n = 0;
+      for (let j = 1; j < 8; j++) for (let i = 1; i < 10; i++) {
+        gl.readPixels(Math.floor((i / 10) * w), Math.floor((j / 8) * h), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        n++;
+        if (Math.min(px[0], px[1], px[2]) > 228) white++;
+      }
+      this.lastWhite = white / n;
+      if (white / n > 0.7 && !s.gfxAutoCompat) {
+        s.gfxAutoCompat = true;
+        this.applySettings();
+        this.G?.comms.system('Графика переключена в режим совместимости: картинка рисовалась засвеченной. Вернуть — «Настройки → Графика».');
+      }
+    } catch (e) { /* нет доступа к пикселям — пропускаем */ }
   }
 
   // Нажатия на органы управления в кабине

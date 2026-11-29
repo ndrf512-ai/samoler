@@ -33,7 +33,7 @@ const naca = (c) => 5 * (0.2969 * Math.sqrt(Math.max(0, c)) - 0.126 * c - 0.3516
 const humpX = (x) => 1 - sstep(0.95, 1.55, Math.abs(x));
 // передняя грань горба — это лобовое стекло: крутой подъём над носом
 const humpZ = (z) => sstep(-1.5, -0.62, z) * (1 - sstep(5.0, 15.5, z));
-const roofY = (x, z) => 0.58 - 0.12 * x * x + 0.34 * sstep(-0.2, 2.6, z) - 0.05 * Math.max(0, z - 4.5);
+const roofY = (x, z) => 0.58 - 0.12 * x * x + 0.5 * sstep(-0.2, 2.6, z) - 0.06 * Math.max(0, z - 4.5);
 // наплывы двигателей
 const ENG_X = 3.2;
 const engHump = (x, z) => 0.42 * Math.exp(-(((Math.abs(x) - ENG_X) / 0.95) ** 2)) * sstep(4.4, 7.2, z) * (1 - sstep(13.5, 18.6, z));

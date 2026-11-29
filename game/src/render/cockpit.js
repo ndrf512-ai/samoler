@@ -16,8 +16,8 @@ import { Builder, facet, V } from './facets.js';
 // Трое друг за другом, каждое следующее кресло выше — видно вперёд через голову соседа
 export const SEATS = {
   pilot: { eye: V(0, 0, 0), hip: V(0, -0.78, 0.06), base: 0.25, floor: -1.05 },
-  recon: { eye: V(0, 0.15, 1.3), hip: V(0, -0.63, 1.36), base: 0.25, floor: -0.9 },
-  combat: { eye: V(0, 0.3, 2.6), hip: V(0, -0.48, 2.66), base: 0.25, floor: -0.75 },
+  recon: { eye: V(0, 0.22, 1.3), hip: V(0, -0.56, 1.36), base: 0.25, floor: -0.83 },
+  combat: { eye: V(0, 0.44, 2.6), hip: V(0, -0.34, 2.66), base: 0.25, floor: -0.61 },
 };
 const normSeat = (s) => (s === 'operator' ? 'recon' : SEATS[s] ? s : 'pilot');
 
@@ -137,15 +137,35 @@ export class Cockpit {
     this.setSeat(this.seatRole);
   }
 
+  // Режим совместимости: без теней и отражений окружения, простые матовые материалы.
+  // Для телефонов, где сложное освещение рисуется неправильно (картинка заливается белым).
+  setCompat(on) {
+    on = !!on;
+    if (this.compat === on) return;
+    this.compat = on;
+    this.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      if (on && o.material?.isMeshStandardMaterial) {
+        const m = o.material;
+        o.userData.stdMat = m;
+        o.material = new THREE.MeshLambertMaterial({ color: m.color, map: m.map, emissive: m.emissive, emissiveMap: m.emissiveMap, emissiveIntensity: m.emissiveIntensity, transparent: m.transparent, opacity: m.opacity, side: m.side, depthWrite: m.depthWrite });
+        o.material.userData.src = m;
+      } else if (!on && o.userData.stdMat) { o.material = o.userData.stdMat; delete o.userData.stdMat; }
+    });
+    this.setQuality(this.quality);
+  }
+
   setQuality(q) {
     this.quality = q;
     if (q === 'low' && this.scene.environment) { this.scene.environment = null; }
-    this.envOk = q !== 'low' && this._envSupported !== false;
+    this.envOk = q !== 'low' && this._envSupported !== false && !this.compat;
+    if (!this.envOk && this.scene.environment) this.scene.environment = null;
     const r = this.renderer;
-    r.shadowMap.enabled = q !== 'low';
+    const shadows = q !== 'low' && !this.compat;
+    r.shadowMap.enabled = shadows;
     r.shadowMap.type = THREE.PCFShadowMap;
     r.shadowMap.autoUpdate = false;
-    this.sun.castShadow = q !== 'low';
+    this.sun.castShadow = shadows;
     const size = q === 'high' ? 2048 : 1024;
     if (this.sun.shadow.mapSize.x !== size) { this.sun.shadow.mapSize.set(size, size); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; }
   }
@@ -222,8 +242,8 @@ export class Cockpit {
     const GL = -0.16, W0 = 0.55, W1 = 0.66, WC = 0.46;
     const SEG = [
       { key: 'pilot', z0: -1.38, z1: 0.62, f: -1.05, s: GL, c: 0.46 },
-      { key: 'recon', z0: 0.62, z1: 1.92, f: -0.9, s: -0.06, c: 0.64 },
-      { key: 'combat', z0: 1.92, z1: 3.6, f: -0.75, s: 0.08, c: 0.8 },
+      { key: 'recon', z0: 0.62, z1: 1.92, f: -0.83, s: 0.02, c: 0.7 },
+      { key: 'combat', z0: 1.92, z1: 3.6, f: -0.61, s: 0.24, c: 0.92 },
     ];
     this.SEG = SEG;
     const inside = (g) => V(0, (g.f + g.c) / 2, (g.z0 + g.z1) / 2);
@@ -279,8 +299,8 @@ export class Cockpit {
     // ================= приборные доски: у каждого своя, задние — ниже линии взгляда =================
     this.panels = {
       pilot: { rot: new THREE.Euler(-0.36, 0, 0), pos: V(0, -0.4, -0.8), seat: 'pilot' },
-      recon: { rot: new THREE.Euler(-0.42, 0, 0), pos: V(0, -0.27, 0.73), seat: 'recon' },
-      combat: { rot: new THREE.Euler(-0.42, 0, 0), pos: V(0, -0.12, 2.03), seat: 'combat' },
+      recon: { rot: new THREE.Euler(-0.42, 0, 0), pos: V(0, -0.2, 0.73), seat: 'recon' },
+      combat: { rot: new THREE.Euler(-0.42, 0, 0), pos: V(0, 0.02, 2.03), seat: 'combat' },
     };
     const P = this.panels;
     this.fPanel = P.pilot;
@@ -644,7 +664,19 @@ export class Cockpit {
     }
   }
 
+  // в режиме совместимости переносим изменения цвета/свечения с исходных материалов
+  syncCompat() {
+    if (!this.compat) return;
+    this.scene.traverse((o) => {
+      const m = o.material, src = m?.userData?.src;
+      if (!src) return;
+      m.color.copy(src.color); if (m.emissive && src.emissive) m.emissive.copy(src.emissive);
+      m.emissiveIntensity = src.emissiveIntensity; m.opacity = src.opacity;
+    });
+  }
+
   render() {
+    if (this.compat && this.frameN % 10 === 0) this.syncCompat();
     // тени — через кадр на «среднем» качестве (флаг ставим прямо перед своим рендером)
     if (this.renderer.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = this.quality === 'high' || this.frameN % 2 === 0 || this.frameN < 3;
     this.renderer.render(this.scene, this.camera);

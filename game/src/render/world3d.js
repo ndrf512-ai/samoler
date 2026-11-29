@@ -204,7 +204,7 @@ void main(){
   if (dens < 0.01) discard;
   float lit = clamp(sunDir.y*1.4 + 0.15, 0.0, 1.0);
   float edge = fbm(p*6.0);
-  vec3 top = mix(vec3(0.13,0.15,0.22), vec3(0.84,0.85,0.88), clamp(sunDir.y*3.0+0.2,0.0,1.0));
+  vec3 top = mix(vec3(0.13,0.15,0.22), vec3(0.78,0.79,0.83), clamp(sunDir.y*3.0+0.2,0.0,1.0));
   vec3 c = top * (0.6 + 0.4 * edge) * (0.48 + sunCol * lit * 0.95);
   c = mix(c, c * vec3(1.0,0.75,0.6), shadowSide);
   c += vec3(0.5,0.55,0.8) * flash * 0.5;
@@ -212,7 +212,7 @@ void main(){
   float sside = pow(max(0.0, dot(normalize(vec3(vd.x,0.0,vd.z)+vec3(0.0001)), normalize(vec3(sunDir.x,0.0,sunDir.z)+vec3(0.0001)))*0.5+0.5), 3.0);
   vec3 fogC = mix(fogB, fogA, sside);
   float f = 1.0 - exp(-dist * fogK * 0.9);
-  gl_FragColor = vec4(mix(c, fogC, clamp(f,0.0,1.0)), dens * (1.0 - f*0.3));
+  gl_FragColor = vec4(mix(c, fogC, clamp(f,0.0,1.0)), dens * 0.88 * (1.0 - f*0.3));
 }`;
 const CLOUD_VS = `
 varying vec3 vW;

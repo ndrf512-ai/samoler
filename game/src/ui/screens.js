@@ -271,12 +271,16 @@ export class Screens {
       <h5>Озвучивать радиообмен союзников</h5>${seg('radioVoice', [[true, 'Вкл'], [false, 'Выкл']])}
       <h5>Звук</h5>${seg('volume', [[0, 'Выкл'], [0.4, 'Тихо'], [0.7, 'Норма'], [1, 'Громко']])}
       <h5>Качество графики</h5>${seg('quality', [['low', 'Экономно'], ['mid', 'Средне'], ['high', 'Высоко']])}
+      <h5>Графика${s.gfx === 'auto' && s.gfxAutoCompat ? ' <span class="dim" style="font-weight:400">— автоматически включена совместимость</span>' : ''}</h5>${seg('gfx', [['auto', 'Авто'], ['compat', 'Совместимость'], ['full', 'Полная']])}
+      <p class="dim" style="font-size:12px;margin:2px 0 6px">Если картинка засвечена или белая — выберите «Совместимость»: без теней и отражений, простые материалы.</p>
       <h5>Яркость дисплеев</h5>${seg('mfd', [[0.6, 'Ночная'], [1, 'Обычная'], [1.3, 'Яркая']])}
       <h5>Подсветка кабины</h5>${seg('flood', [[0.15, 'Минимум'], [0.5, 'Мягкая'], [1, 'Яркая']])}
       <div class="btns" style="margin-top:12px"><button class="chip primary" data-a="back">Готово</button><button class="chip danger" data-a="wipe">Сбросить карьеру</button></div></div></div>`);
     this.el.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => {
       const v = b.dataset.v;
       s[b.dataset.k] = v === 'true' ? true : v === 'false' ? false : isNaN(+v) ? v : +v;
+      if (b.dataset.k === 'gfx' && v === 'auto') s.gfxAutoCompat = false; // перепроверить заново
+      if (b.dataset.k === 'gfx') this.app.whiteCheckAt = performance.now() + 3000;
       this.app.applySettings();
       this.settings(back);
     }));
