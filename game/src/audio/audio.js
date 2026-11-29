@@ -1,4 +1,4 @@
-// Процедурный звук кабины и голос напарника (Android TTS / Web Speech).
+// Процедурный звук кабины и голоса экипажа (Android TTS / Web Speech).
 import { clamp } from '../core/util.js';
 
 export class Audio {

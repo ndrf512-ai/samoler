@@ -34,6 +34,7 @@ export function newCareer(role, crewName = 'Сирин') {
 export function loadCareer() {
   const s = Store.load();
   if (!s || s.v !== 1) return null;
+  if (s.playerRole === 'operator') s.playerRole = 'recon'; // тандемная кабина 1.1 → экипаж из трёх
   return s;
 }
 

@@ -37,7 +37,7 @@ class App {
     this.w3d = new World3D(this.renderer, this.world);
     this.career = loadCareer();
     if (this.career) this.career.world = this.world;
-    this.cockpit = new Cockpit(this.renderer, this.career?.playerRole || 'pilot');
+    this.cockpit = new Cockpit(this.renderer, this.career?.playerRole || 'pilot', this.settings.quality);
     this.hud = new Hud(this);
     this.screens = new Screens(this);
     this.applySettings();
@@ -67,6 +67,7 @@ class App {
     const dpr = window.devicePixelRatio || 1;
     this.pr = s.quality === 'low' ? 0.85 : s.quality === 'mid' ? Math.min(dpr, 1.35) : Math.min(dpr, 2);
     if (this.renderer) { this.renderer.setPixelRatio(this.pr); this.resize(); }
+    this.cockpit?.setQuality(s.quality);
   }
 
   resize() {
@@ -115,6 +116,7 @@ class App {
       moved += Math.abs(dx) + Math.abs(dy);
       this.cockpit.look(dx * (900 / window.innerWidth), dy * (900 / window.innerWidth));
     });
+    cv.addEventListener('wheel', (e) => { if (this.cockpit.view === 'out') this.cockpit.zoom(e.deltaY > 0 ? 1.1 : 0.9); }, { passive: true });
     cv.addEventListener('pointerup', (e) => {
       if (!down) return;
       const was = down; down = null;
@@ -128,7 +130,7 @@ class App {
       if (!hit) return;
       if (hit.button) { this.cockpitAction(hit.button); return; }
       const s = hit.screen;
-      const map = { PFD: ['flight'], APP: ['flight'], TSD: ['map'], ESM: ['intel', 'signals'], SENS: ['intel', 'images'], SYS: ['sys'], ENG: ['sys'], EICAS: ['sys'], DMG: ['sys'], UFD: ['sys'], MSN: ['intel', 'mission'], CREW: ['comms', 'crews'] }[s.page] || ['sys'];
+      const map = { PFD: ['flight'], APP: ['flight'], TSD: ['map'], ESM: ['intel', 'signals'], SENS: ['intel', 'images'], SYS: ['sys'], ENG: ['sys'], EICAS: ['sys'], DMG: ['sys'], UFD: ['sys'], MSN: ['intel', 'mission'], CREW: ['comms', 'crews'], RWR: ['def', 'threats'], DEF: ['def', 'suite'] }[s.page] || ['sys'];
       this.hud.openStation(map[0], map[1] ? { tab: map[1] } : undefined);
     });
     window.addEventListener('keydown', (e) => {
@@ -243,7 +245,9 @@ class App {
     const env = this.envLight(G, qAc);
     cp.update(G, dt, env);
     const cam = this.w3d.camera;
-    cam.position.set(ac.x, Math.max(0.05, ac.altFt * FT2KM), -ac.y);
+    // камера мира там же, где камера кабины (метры → километры): изнутри — у глаза, снаружи — на орбите вокруг самолёта
+    const off = cp.camera.position.clone().applyQuaternion(qAc).multiplyScalar(0.001);
+    cam.position.set(ac.x + off.x, Math.max(0.05, ac.altFt * FT2KM + off.y), -ac.y + off.z);
     cam.quaternion.copy(qAc).multiply(cp.camera.quaternion);
     this.w3d.update(G, cam, dt);
     const r = this.renderer;
@@ -264,24 +268,28 @@ class App {
       case 'ap': {
         const lim = sys.flightLimits();
         if (b.key !== 'A/T' && !lim.apOk) { G.comms.system('Автопилот недоступен: ' + (lim.law === 'DIRECT' ? 'аварийный закон управления' : 'отказ')); return; }
-        if (b.key === 'AP') { if (ap.mode === 'MAN') { ap.mode = ac.currentWp() ? 'NAV' : 'HDG'; ap.hdg = Math.round(ac.hdg); ap.alt = Math.round(ac.altFt / 100) * 100; } else { ap.mode = 'MAN'; G.copilot.control.flight = 'player'; } }
+        if (G.crew.playerRole !== 'pilot') { G.comms.send(`${G.crew.pilot.name}, ${{ AP: 'иди по маршруту', 'A/T': 'крейсерская скорость', HDG: 'держи курс', NAV: 'иди по маршруту', ALT: 'держи эту высоту', ORB: 'встань в круг здесь' }[b.key]}`, 'copilot'); return; }
+        if (b.key === 'AP') { if (ap.mode === 'MAN') { ap.mode = ac.currentWp() ? 'NAV' : 'HDG'; ap.hdg = Math.round(ac.hdg); ap.alt = Math.round(ac.altFt / 100) * 100; } else { ap.mode = 'MAN'; G.crew.control.flight = 'player'; } }
         if (b.key === 'A/T') ap.at = !ap.at;
         if (b.key === 'HDG') { ap.mode = 'HDG'; ap.hdg = Math.round(ac.hdg); }
         if (b.key === 'NAV') { if (ac.currentWp()) ap.mode = 'NAV'; else G.comms.system('Маршрута нет — задайте точку на карте.'); }
         if (b.key === 'ALT') { ap.alt = Math.round(ac.altFt / 100) * 100; ap.altLocked = true; if (ap.mode === 'MAN') { ap.mode = 'HDG'; ap.hdg = Math.round(ac.hdg); } }
         if (b.key === 'ORB') ac.orbitAt(ac.x, ac.y, 20, 1);
-        if (b.key !== 'A/T' && b.key !== 'AP') G.copilot.control.flight = 'player';
+        if (b.key !== 'A/T' && b.key !== 'AP') G.crew.control.flight = 'player';
         break;
       }
       case 'master': G.ackWarn = true; G.ackCaut = true; this.hud.openStation('sys'); break;
       case 'fire': {
         const e = sys.eng[b.i];
         if (e.fire) { e.fireT = 99; if (!e.bottleUsed && sys.engines.bottles > 0) { e.bottleUsed = true; sys.engines.bottles--; e.extT = 3; G.comms.system(`Пожарная рукоятка ${b.i + 1}: двигатель отсечён, огнетушитель разряжен.`); } }
-        else if (e.run) G.comms.system(`Двигатель ${b.i + 1} не горит. Чтобы выключить — скажите напарнику «выключи ${b.i + 1}-й двигатель».`);
+        else if (e.run) G.comms.system(`Двигатель ${b.i + 1} не горит. Чтобы выключить — скажите «выключи ${b.i + 1}-й двигатель».`);
         break;
       }
       case 'emcon': sys.emcon = (sys.emcon + 1) % 3; if (sys.emcon >= 2) { G.sensors.stopSar('радиомолчание'); sys.ecmActive = false; } G.comms.system(`Режим излучения: ${['свободный', 'ограниченный', 'радиомолчание'][sys.emcon]}.`); break;
       case 'tx': { const r = G.intel.startReport('auto'); if (!r.ok) G.comms.system(`Передача: ${r.why}.`); break; }
+      case 'cm': if (!G.combat.dispense('both')) G.comms.system(sys.ok('cmds') ? 'Ловушки кончились.' : 'Автомат отстрела неисправен.'); break;
+      case 'ecm': if (sys.ecmActive) { sys.ecmActive = false; sys.setMode('ecm', 'stby'); G.comms.system('РЭП: резерв.'); } else if (sys.avail('ecm') && sys.emcon < 2) { sys.ecmActive = true; sys.setMode('ecm', 'on'); G.comms.system(`РЭП включена: ${sys.defense.programText().toLowerCase()}.`); } else G.comms.system(sys.emcon >= 2 ? 'РЭП: радиомолчание.' : 'РЭП неисправна.'); break;
+      case 'towed': { const d = sys.defense; const r = d.towed.state === 'deployed' || d.towed.state === 'deploying' ? d.retractTowed() : d.deployTowed(); G.comms.system(r.ok ? `Буксируемая ловушка: ${d.towed.state === 'stowed' ? 'убрана' : 'выпуск'}.` : `Буксируемая ловушка: ${r.why}.`); break; }
       default: break;
     }
   }

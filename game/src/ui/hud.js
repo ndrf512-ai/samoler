@@ -2,7 +2,7 @@
 import { fmtClock, fmtHdg, fmtInt, clamp, dist, pickOne, sectorName, bearing } from '../core/util.js';
 import { isEnemy } from '../world/world.js';
 import { SCALES } from '../sim/game.js';
-import { MapStation, IntelStation, SysStation, CommsStation, FlightStation } from './stations.js';
+import { MapStation, IntelStation, SysStation, CommsStation, FlightStation, DefenseStation } from './stations.js';
 import { LEVELS } from '../sim/airframe.js';
 
 const $ = (id) => document.getElementById(id);
@@ -33,6 +33,7 @@ export class Hud {
       app.audio.ui();
     };
     document.querySelectorAll('.tbtn[data-station]').forEach((b) => (b.onclick = () => this.toggleStation(b.dataset.station)));
+    $('tb-view').onclick = () => { const cp = app.cockpit; cp.setView(cp.view === 'out' ? 'in' : 'out'); $('tb-view').textContent = cp.view === 'out' ? 'В кабину' : 'Снаружи'; $('tb-view').classList.toggle('on', cp.view === 'out'); app.audio.ui(); };
     $('btn-menu').onclick = () => app.pauseMenu();
     $('st-close').onclick = () => this.closeStation();
     // чат
@@ -40,7 +41,7 @@ export class Hud {
     const send = () => {
       const t = inp.value.trim();
       if (!t || !this.G) return;
-      this.G.comms.send(t, $('chan').value === 'auto' ? null : $('chan').value);
+      this.sendTo(t);
       inp.value = '';
       app.audio.ui();
     };
@@ -48,7 +49,7 @@ export class Hud {
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { send(); inp.blur(); } e.stopPropagation(); });
     inp.addEventListener('focus', () => { $('chatbar').classList.add('top'); this.focused = true; this.sugT = 0; });
     inp.addEventListener('blur', () => setTimeout(() => { $('chatbar').classList.remove('top'); this.focused = false; this.sugT = 0; }, 250));
-    $('chan').onchange = () => { if (this.G) this.G.comms.channel = $('chan').value === 'auto' ? 'copilot' : $('chan').value; };
+    $('chan').onchange = () => { if (this.G) { const v = $('chan').value; this.G.comms.channel = v === 'auto' || v.startsWith('crew:') ? 'copilot' : v; } };
     $('chat-mic').onclick = () => {
       if (window.AndroidBridge?.startVoiceInput) { window.AndroidBridge.startVoiceInput(); return; }
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -57,7 +58,7 @@ export class Hud {
     };
     window.onVoiceResult = (text, err) => {
       if (err) { this.G?.comms.system(err); return; }
-      if (text && this.G) { $('chat-in').value = ''; this.G.comms.send(text, $('chan').value === 'auto' ? null : $('chan').value); }
+      if (text && this.G) { $('chat-in').value = ''; this.sendTo(text); }
     };
     // автопилот
     $('fc-toggle').onclick = () => this.openStation('flight');
@@ -67,8 +68,8 @@ export class Hud {
       if (m === 'ORBIT') ac.orbitAt(ac.x, ac.y, 20, 1);
       else if (m === 'HDG') { ac.ap.mode = 'HDG'; ac.ap.hdg = Math.round(ac.hdg); }
       else if (m === 'NAV') ac.ap.mode = ac.currentWp() ? 'NAV' : 'HDG';
-      else { ac.ap.mode = 'MAN'; this.G.copilot.control.flight = 'player'; }
-      if (m !== 'MAN') this.G.copilot.control.flight = 'player';
+      else ac.ap.mode = 'MAN';
+      this.G.crew.control.flight = 'player';
       app.audio.ui();
     }));
     document.querySelectorAll('[data-hdg]').forEach((b) => (b.onclick = () => { const ap = this.G.ac.ap; if (ap.mode !== 'HDG') { ap.mode = 'HDG'; ap.hdg = Math.round(this.G.ac.hdg); } ap.hdg = (ap.hdg + +b.dataset.hdg + 360) % 360; app.audio.ui(); }));
@@ -92,6 +93,13 @@ export class Hud {
     $('thr').oninput = (e) => { if (this.G) this.G.ac.throttle = +e.target.value / 100; };
   }
 
+  // канал «Ильина» и т.п. — это обращение к конкретному члену экипажа
+  sendTo(text) {
+    const v = $('chan').value;
+    if (v.startsWith('crew:')) { const m = this.G.crew.by[v.slice(5)]; this.G.comms.send(`${m.name}, ${text}`, 'copilot'); return; }
+    this.G.comms.send(text, v === 'auto' ? null : v);
+  }
+
   start(G) {
     this.G = G;
     G.ui = { selected: null };
@@ -101,16 +109,22 @@ export class Hud {
     this.el.classList.remove('hidden');
     $('tb-code').textContent = `«${G.mission.code}»`;
     const chan = $('chan');
-    chan.innerHTML = '<option value="auto">Авто</option><option value="copilot">Экипаж</option>' + G.allies.flights.map((f) => `<option value="${f.key}">${f.call}</option>`).join('') + '<option value="all">Всем</option><option value="command">Центр</option>';
+    chan.innerHTML = '<option value="auto">Авто</option><option value="copilot">Экипаж</option>' + G.crew.ai.map((m) => `<option value="crew:${m.key}">${m.name}</option>`).join('') + G.allies.flights.map((f) => `<option value="${f.key}">${f.call}</option>`).join('') + '<option value="all">Всем</option><option value="command">Центр</option>';
     this.closeStation();
     $('fc-panel').classList.add('hidden');
-    // порядок рабочих мест — по креслу: у пилота первым «Полёт», у оператора — «Разведка»
-    const order = G.copilot.role === 'operator' ? ['flight', 'sys', 'map', 'intel', 'comms'] : ['intel', 'map', 'comms', 'sys', 'flight'];
+    this.app.cockpit.setView('in'); $('tb-view').textContent = 'Снаружи'; $('tb-view').classList.remove('on');
+    // порядок рабочих мест — по креслу: каждому первым его пост
+    const role = G.crew.playerRole;
+    this.role = role;
+    const order = { pilot: ['flight', 'sys', 'map', 'def', 'intel', 'comms'], recon: ['intel', 'map', 'comms', 'def', 'sys', 'flight'], combat: ['def', 'map', 'comms', 'intel', 'sys', 'flight'] }[role];
     const box = $('tb-right');
     for (const k of order) box.insertBefore(box.querySelector(`[data-station="${k}"]`), $('btn-menu'));
-    $('fc-toggle').textContent = G.copilot.role === 'operator' ? 'Полёт' : 'Самолёт ведёт напарник';
+    // органы управления самолётом — только в кресле пилота
+    $('flightctl').classList.toggle('nopilot', role !== 'pilot');
+    $('fc-toggle').textContent = role === 'pilot' ? 'Полёт' : `Самолёт ведёт ${G.crew.pilot.name}`;
+    $('chat-in').placeholder = role === 'pilot' ? 'Экипажу: «Ильина, что в эфире?», «Гордеев, готовь защиту»…' : role === 'recon' ? 'Экипажу: «Ветров, курс 270», «Гордеев, что на СПО?»…' : 'Экипажу: «Ветров, уходи вправо», «Ильина, что за станция?»…';
     $('toasts').innerHTML = '';
-    // всплывающие сообщения — только о том, что напарник не произнёс вслух
+    // всплывающие сообщения — только о том, что экипаж не произнёс вслух
     G.bus.on('autoAction', (ev) => { if (!ev.spoken) this.toast(ev); });
     G.bus.on('alert', (a) => { if (a.tier === 'semi' || a.tier === 'manual') this.toast({ text: a.text, level: a.level, tier: a.tier }); });
   }
@@ -134,15 +148,17 @@ export class Hud {
     const app = this.app, G = this.G;
     if (!G) return;
     const div = document.createElement('div');
-    div.className = `sub ${m.kind}${m.prio >= 3 ? ' prio3' : ''}`;
-    const who = m.kind === 'player' ? `Вы → ${m.to}` : m.from;
+    div.className = `sub ${m.kind}${m.role ? ' r-' + m.role : ''}${m.prio >= 3 ? ' prio3' : ''}`;
+    const who = m.kind === 'player' ? `Вы → ${m.to}` : m.to ? `${m.from} → ${m.to}` : m.from;
     div.innerHTML = `<span class="who">${esc(who)}</span>${esc(m.text)}`;
     this.subs.appendChild(div);
     while (this.subs.children.length > 3) this.subs.removeChild(this.subs.firstChild);
     const life = clamp(4000 + m.text.length * 55, 5000, 14000);
     setTimeout(() => div.classList.add('fade'), life);
     setTimeout(() => div.remove(), life + 1300);
-    if (m.kind === 'crew') { app.audio.crew(); G.lastCrewAt = performance.now(); if (app.voice.enabled) app.voice.say(m.text, { flush: m.prio >= 3 }); }
+    // у каждого члена экипажа свой голос; автоматика поста — речевой информатор
+    if (m.kind === 'crew') { app.audio.crew(); G.lastCrewAt = performance.now(); if (app.voice.enabled) app.voice.say(m.text, { flush: m.prio >= 3, pitch: m.voice?.pitch ?? 1, rate: m.voice?.rate ?? 1.05 }); }
+    else if (m.kind === 'station' && m.prio >= 2) { app.audio.crew(); if (app.voice.enabled) app.voice.say(m.text, { flush: m.prio >= 3, pitch: 0.62, rate: 1.18 }); }
     else if (m.kind === 'radio' || m.kind === 'command') {
       app.audio.radioIn();
       if (app.settings.radioVoice && app.voice.enabled) app.voice.say(`${m.from}. ${m.text}`, { pitch: m.from.startsWith('Гром') ? 1.05 : m.from === 'Око' ? 0.85 : 1.12, rate: 1.15 });
@@ -159,7 +175,7 @@ export class Hud {
   }
   openStation(name, opt) {
     this.closeStation();
-    const S = { map: MapStation, intel: IntelStation, sys: SysStation, comms: CommsStation, flight: FlightStation }[name];
+    const S = { map: MapStation, intel: IntelStation, sys: SysStation, comms: CommsStation, flight: FlightStation, def: DefenseStation }[name];
     this.station = new S(this.app, this.G, opt);
     this.station.name = name;
     this.stationEl.classList.remove('hidden');
@@ -187,7 +203,8 @@ export class Hud {
       if (!el) {
         el = document.createElement('div');
         el.className = 'dec prop';
-        el.innerHTML = `<h4>${esc(p.from || 'Напарник')} предлагает</h4><p>${esc(p.text)}</p><div class="opts"><button class="chip primary" data-y="1">Да</button><button class="chip" data-y="0">Нет</button></div><div class="timer"></div>`;
+        const mine = p.fromRole === G.crew.playerRole;
+        el.innerHTML = `<h4>${esc(mine ? `Автоматика поста · ${G.crew.me.short.toLowerCase()}` : `${p.from || 'Экипаж'} предлагает`)}</h4><p>${esc(p.text)}</p><div class="opts"><button class="chip primary" data-y="1">Да</button><button class="chip" data-y="0">Нет</button></div><div class="timer"></div>`;
         el.querySelectorAll('button').forEach((b) => (b.onclick = () => { G.resolveProposal(p, b.dataset.y === '1'); this.app.audio.ui(); }));
         box.prepend(el);
         this.decEls.set(p, el);
@@ -212,17 +229,23 @@ export class Hud {
     }
   }
 
-  // ---------- полоса напарника ----------
+  // ---------- полоса экипажа: трое и что каждый сейчас делает ----------
   renderCrew() {
-    const G = this.G, cp = G.copilot;
+    const G = this.G, crew = G.crew;
     const L = G.airframe.level;
-    const seat = cp.seat === 'front' ? 'передняя кабина' : 'задняя кабина';
     const lvlCol = ['var(--g)', 'var(--a)', 'var(--a)', 'var(--r)', 'var(--r)'][L];
-    const html = `<div class="cr-name">${cp.name.toUpperCase()} · ${seat}<span class="lvl" style="color:${lvlCol}">${LEVELS[L]}</span></div><div class="cr-act">${esc(cp.activity.text)}</div><div class="cr-duty">Самолёт: ${cp.control.flight === 'ai' ? cp.name : 'вы'} · Разведка: ${cp.control.sensors === 'ai' ? cp.name : 'вы'}</div>`;
+    const now = G.t;
+    const rows = crew.members.map((m) => {
+      const talk = !m.isPlayer && now - (m.activity.talkT ?? -99) < 4;
+      const act = m.isPlayer ? `вы · ${crew.delegated(m.key) ? 'рутина на автоматике' : 'рутина вручную'}` : m.activity.text;
+      return `<div class="cr-row r-${m.key}${m.isPlayer ? ' me' : ''}"><span class="cr-tag">${m.short}</span><span class="cr-nm">${m.isPlayer ? 'ВЫ' : m.name}${talk ? ' <i class="talk">●</i>' : ''}</span><span class="cr-act">${esc(act)}</span></div>`;
+    }).join('');
+    const html = `<div class="cr-head">ЭКИПАЖ<span class="lvl" style="color:${lvlCol}">${LEVELS[L]}</span></div>${rows}<div class="cr-duty">${esc(crew.pic.view(crew.playerRole))}</div>`;
     const el = $('crew');
     if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; el.style.borderLeftColor = lvlCol; }
     const warn = G.sys.cautions().some((c) => c.lvl === 'W' || c.lvl === 'C');
     $('sysbadge').classList.toggle('hidden', !warn);
+    $('defbadge').classList.toggle('hidden', crew.pic.level < 3);
   }
 
   // ---------- подсказки фраз ----------
@@ -234,8 +257,12 @@ export class Hud {
     if (G.airframe.level >= 2) out.push('Что с самолётом?', 'Садимся на ближайший аэродром');
     if (!G.sys.nominal()) out.push('Проверь состояние систем');
     const lock = G.sensors.rwr.some((r) => r.lock), msl = G.combat.threatToUs().length;
-    if (msl) out.push('Уклоняйся!', 'Ловушки!');
-    if (lock) out.push('Включи РЭП', 'Уходим от него');
+    const role = G.crew.playerRole;
+    if (msl) out.push(role === 'pilot' ? 'Ловушки!' : 'Ветров, уклоняйся!', 'Ловушки!');
+    if (lock) out.push(role === 'combat' ? 'Включи РЭП' : 'Гордеев, РЭП!', role === 'pilot' ? 'Гордеев, что за станция?' : 'Ветров, уходи из луча');
+    if (G.crew.pic.level >= 2 && role !== 'combat') out.push('Гордеев, готовь защиту');
+    if (role === 'combat' && G.sensors.tracks.some((t) => t.active && t.type === 'fc')) out.push('Настрой РЭП под эту станцию', 'Ильина, что за станция?');
+    if (role === 'combat' && G.sys.defense.towed.state === 'stowed' && isEnemy(ac.x, ac.y)) out.push('Выпусти буксируемую ловушку');
     const threats = [...G.allies.picture.values()].filter((p) => (p.a.type === 'fighter' || p.a.type === 'hunter') && dist(p.x, p.y, ac.x, ac.y) < 150);
     const lead = G.allies.alive().find((f) => f.role === 'fighter' && f.def.lead);
     if (threats.length && lead) {
@@ -244,12 +271,14 @@ export class Hud {
     }
     if (lead && !threats.length) out.push(`${lead.call}, что у вас по ${sectorName(ac.hdg).replace(/ый$/, 'ому').replace(/ий$/, 'ему')} сектору?`);
     const tr = G.sensors.mostInteresting();
-    if (tr && (!tr.fix || tr.fix.errMaj > 2)) out.push('Источник?', 'Запеленгуй источник');
-    if (G.copilot.control.flight !== 'ai') out.push('Держи курс, я занимаюсь разведкой');
+    if (tr && (!tr.fix || tr.fix.errMaj > 2)) out.push(role === 'recon' ? 'Ветров, нужна база — дай 20 вправо' : 'Ильина, что за сигнал?', 'Запеленгуй источник');
+    if (role === 'pilot' && G.crew.control.flight !== 'ai') out.push('Держи курс по маршруту');
+    if (role !== 'pilot') out.push('Ветров, набери 5 тысяч');
     if (G.intel.unreported().length > 2) out.push('Передай данные через «Око»');
     if (isEnemy(ac.x, ac.y)) out.push('Нас засекли?', 'Подготовь самолёт к уходу из района');
     else if (G.ac.wp === 0) out.push('Набери высоту до 60 тысяч');
-    if (G.copilot.egressing) out.push('Сколько топлива?');
+    if (G.crew.egressing) out.push('Сколько топлива?');
+    out.push('Экипаж, проверка систем');
     const uniq = [...new Set(out)].slice(0, 6);
     // подсказки — только когда игрок пишет или ждут его ответа
     this.el.classList.toggle('sugg', !!(this.focused || pend || msl));
@@ -280,9 +309,9 @@ export class Hud {
       $('fc-dash').classList.toggle('on', !!ac.ap.dash);
       document.querySelectorAll('[data-ap]').forEach((b) => b.classList.toggle('on', b.dataset.ap === ac.ap.mode));
       const man = ac.ap.mode === 'MAN';
-      $('stick').classList.toggle('hidden', !man);
-      $('fc-toggle').textContent = G.copilot.control.flight === 'ai' ? `Самолёт ведёт ${G.copilot.name}` : 'Полёт';
-      $('throttle').classList.toggle('hidden', !man);
+      $('stick').classList.toggle('hidden', !man || this.role !== 'pilot');
+      $('fc-toggle').textContent = this.role !== 'pilot' ? `Самолёт ведёт ${G.crew.pilot.name}` : G.crew.control.flight === 'ai' ? 'Полёт · автопилот' : 'Полёт';
+      $('throttle').classList.toggle('hidden', !man || this.role !== 'pilot');
       // тревоги
       const msl = G.combat.threatToUs().length, lock = G.sensors.rwr.some((r) => r.lock);
       const al = $('alert');

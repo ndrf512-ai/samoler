@@ -9,7 +9,7 @@ export const DOMAIN = {
   emerg_land: 'pilot', sys_check: 'pilot', q_systems: 'pilot', dmg_report: 'pilot', eng_shutdown: 'pilot', eng_relight: 'pilot',
   eng_idle: 'pilot', eng_normal: 'pilot', apu: 'pilot', edp: 'pilot', crossfeed: 'pilot', sas_toggle: 'pilot', at_toggle: 'pilot',
   egress_prep: 'pilot', egress: 'pilot', player_fly: 'pilot', fly_delegate: 'pilot', orbit: 'pilot', goto_target: 'pilot',
-  alt: 'pilot', hdg: 'pilot', speed: 'pilot', q_fuel: 'pilot', autonomy: 'pilot',
+  alt: 'pilot', hdg: 'pilot', speed: 'pilot', q_fuel: 'pilot', autonomy: 'pilot', route_nav: 'pilot', alt_hold: 'pilot',
   player_sensors: 'recon', sensors_delegate: 'recon', report_tx: 'recon', sar: 'recon', flir: 'recon', photo: 'recon', watch_obj: 'recon',
   triangulate: 'recon', analyze: 'recon', mark_decoy: 'recon', mark_real: 'recon', q_mission: 'recon', q_signal: 'recon',
   emcon2: 'recon', emcon0: 'recon', emcon1: 'recon', cool_limit: 'recon', radar_power: 'recon',
@@ -233,6 +233,17 @@ export function execIntent(a, it, p) {
       ac.orbitAt(ac.x, ac.y, it.dist || 20, 1);
       return `Барражирую здесь, круг ${it.dist || 20} км.`;
     }
+    case 'route_nav': {
+      const w = ac.currentWp();
+      if (!w) return 'Маршрут закончен — точек впереди нет. Куда идём?';
+      ap.mode = 'NAV';
+      return `Иду по маршруту: «${w.name.toLowerCase()}», ${Math.round(dist(ac.x, ac.y, w.x, w.y))} км, курс ${fmtHdg(bearing(ac.x, ac.y, w.x, w.y))}.`;
+    }
+    case 'alt_hold': {
+      ap.alt = Math.round(ac.altFt / 100) * 100; ap.altLocked = true;
+      if (ap.mode === 'MAN' && sys.flightLimits().apOk) { ap.mode = 'HDG'; ap.hdg = ac.hdg; }
+      return `Держу ${Math.round(ap.alt / 100) * 100} футов.`;
+    }
     case 'goto_target': {
       const t = G.mission.emergency && /экстр|актив/.test(it.text) ? G.mission.emergency : G.mission.aoi;
       ac.directTo(t.x, t.y, 'ЦЕЛЬ');
@@ -240,6 +251,8 @@ export function execIntent(a, it, p) {
     }
     case 'alt': {
       let alt = it.alt;
+      // «набери 5 тысяч», «снизься на 4 тысячи» — относительно текущей высоты
+      if (alt && alt <= 15000 && /(набер|набир|подним|выше|сниз|ниже|опуст|ещ)/.test(it.text)) alt = ac.altFt + (/(сниз|ниже|опуст)/.test(it.text) ? -alt : alt);
       if (!alt) {
         if (/потол|максим/.test(it.text)) alt = ac.ceilingFt();
         else if (/(сниз|ниже|опуст|вниз)/.test(it.text)) alt = ac.altFt - 5000;

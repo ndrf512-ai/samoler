@@ -13,7 +13,7 @@ const OUT = process.env.SHOTS || '/tmp/claude-0/shots';
   await page.waitForTimeout(1500);
   await page.screenshot({ path: `${OUT}/01_title.png` });
   await page.click('text=Новая карьера');
-  await page.click('text=Занять переднее кресло');
+  await page.click('text=Занять кресло пилота');
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${OUT}/02_hub.png` });
   await page.click('text=На взлёт');
@@ -38,7 +38,7 @@ const OUT = process.env.SHOTS || '/tmp/claude-0/shots';
   await page.waitForTimeout(900);
   await page.screenshot({ path: `${OUT}/06_intel_objects.png` });
   await page.click('#st-close');
-  // ночь и вид на напарника
+  // ночь и вид на экипаж
   await page.evaluate(() => { const G = window.__app.G; G.weather.clock = 23.4; window.__app.cockpit.lookAt(-0.9, -0.15); });
   await page.waitForTimeout(1800);
   await page.screenshot({ path: `${OUT}/07_night_partner.png` });

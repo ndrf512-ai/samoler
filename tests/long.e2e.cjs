@@ -11,7 +11,7 @@ const OUT = process.env.SHOTS || '/tmp/claude-0/shots';
   await page.goto('file://' + path.resolve('dist/www/index.html'));
   await page.waitForSelector('.title-wrap', { timeout: 60000 });
   await page.click('text=Новая карьера');
-  await page.click('text=Занять заднее кресло');
+  await page.click('text=Занять кресло разведчика');
   await page.evaluate(() => { const a = window.__app; a.career.missionsDone = 8; a.nextMission = null; a.plan = null; a.screens.hub(); });
   await page.click('text=На взлёт');
   await page.waitForTimeout(1500);

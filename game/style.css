@@ -44,7 +44,7 @@ input, select, textarea { font: inherit; color: var(--w); user-select: text; -we
 .tbtn.icon { width: 36px; }
 .badge { position: absolute; top: -5px; right: -5px; background: var(--a); color: #000; border-radius: 9px; font-size: 10px; padding: 1px 5px; font-weight: 700; }
 
-#crew { position: absolute; left: max(10px, env(safe-area-inset-left)); top: 42px; max-width: min(46vw, 420px); background: rgba(0,0,0,0.45); border-left: 3px solid var(--g); border-radius: 6px; padding: 4px 9px; font-size: 12px; pointer-events: auto !important; cursor: pointer; }
+#crew { position: absolute; left: max(10px, env(safe-area-inset-left)); top: 42px; max-width: min(48vw, 440px); background: rgba(0,0,0,0.45); border-left: 3px solid var(--g); border-radius: 6px; padding: 4px 9px; font-size: 12px; pointer-events: auto !important; cursor: pointer; }
 #crew .cr-name { color: var(--g); font-weight: 700; letter-spacing: 0.03em; }
 #crew .cr-act { color: #dfe; }
 #crew .cr-duty { color: var(--dim); font-size: 11px; }
@@ -198,3 +198,30 @@ h5 { margin: 10px 0 4px; font-size: 12px; color: var(--dim); text-transform: upp
   #station { width: 100vw; }
   .tbtn { padding: 5px 6px; font-size: 12px; }
 }
+
+/* ---------- экипаж из трёх ---------- */
+:root { --rp: #7fd3ff; --rr: #9cff8a; --rc: #ffb347; }
+#crew .cr-head { color: var(--dim); font-size: 10.5px; letter-spacing: 0.12em; font-weight: 700; }
+#crew .cr-row { display: flex; gap: 6px; align-items: baseline; line-height: 1.35; white-space: nowrap; overflow: hidden; }
+#crew .cr-tag { font-family: var(--mono); font-size: 9.5px; padding: 0 4px; border-radius: 3px; border: 1px solid currentColor; min-width: 58px; text-align: center; }
+#crew .cr-nm { font-weight: 700; min-width: 56px; }
+#crew .cr-act { color: #dfe; overflow: hidden; text-overflow: ellipsis; }
+#crew .cr-row.me .cr-act { color: var(--dim); }
+#crew .talk { color: #fff; font-style: normal; font-size: 9px; animation: talkB 0.8s infinite alternate; }
+@keyframes talkB { from { opacity: 0.3; } to { opacity: 1; } }
+.r-pilot .cr-tag, .r-pilot .cr-nm { color: var(--rp); }
+.r-recon .cr-tag, .r-recon .cr-nm { color: var(--rr); }
+.r-combat .cr-tag, .r-combat .cr-nm { color: var(--rc); }
+.sub.crew.r-pilot { border-color: var(--rp); } .sub.crew.r-pilot .who { color: var(--rp); }
+.sub.crew.r-recon { border-color: var(--rr); } .sub.crew.r-recon .who { color: var(--rr); }
+.sub.crew.r-combat { border-color: var(--rc); } .sub.crew.r-combat .who { color: var(--rc); }
+.sub.station { border-color: #8fa3ad; border-style: dashed; } .sub.station .who { color: #b9cad3; font-family: var(--mono); font-size: 10.5px; }
+.msg.station .who { color: #b9cad3; } .msg.crew.r-pilot .who { color: var(--rp); } .msg.crew.r-recon .who { color: var(--rr); } .msg.crew.r-combat .who { color: var(--rc); }
+.crewrow.r-pilot .nm { color: var(--rp); } .crewrow.r-recon .nm { color: var(--rr); } .crewrow.r-combat .nm { color: var(--rc); }
+#flightctl.nopilot #fc-panel { display: none !important; }
+.thr { padding: 5px 7px; margin: 3px 0; border-left: 3px solid var(--a); background: rgba(255,255,255,0.03); border-radius: 4px; font-size: 12.5px; line-height: 1.4; }
+.thr.lock { border-color: var(--r); background: rgba(90, 0, 0, 0.35); }
+.thr b { font-family: var(--mono); font-size: 11px; margin-right: 4px; }
+.thr .chip { padding: 2px 7px; font-size: 11px; margin-left: 4px; }
+.role-card h3 { color: var(--g); }
+@media (max-width: 760px) { #crew .cr-act { max-width: 32vw; } #crew .cr-tag { min-width: 0; } }

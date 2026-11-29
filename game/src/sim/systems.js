@@ -350,7 +350,7 @@ export class Systems {
     return out.sort((a, b) => 'WCA'.indexOf(a.lvl) - 'WCA'.indexOf(b.lvl));
   }
 
-  // Состояние области для интерфейса и доклада напарника
+  // Состояние области для интерфейса и докладов экипажа
   areaState(area) {
     const al = [...this.alerts.values()].filter((a) => a.area === area);
     if (al.some((a) => a.level === 'warning')) return 'warning';

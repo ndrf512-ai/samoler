@@ -232,7 +232,7 @@ function decide(G, d) {
   G.crew.sayAs(d.fromRole || 'pilot', `${d.title}. ${d.text}`, 2);
   if (G.timeScale > 1) { G.timeScale = 1; G.bus.emit('timeScale', 1); }
 }
-// ---------- предложения напарника (согласиться / отказаться) ----------
+// ---------- предложения экипажа (согласиться / отказаться) ----------
 function propose(G, p) {
   if (G.proposals.some((x) => x.id === p.id) || G.decisions.some((x) => x.id === p.id)) return;
   p.t0 = G.t;

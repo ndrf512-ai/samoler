@@ -1,6 +1,6 @@
-// Рабочие места: карта, разведка, системы, связь.
+// Рабочие места: карта, разведка, защита, системы, полёт, связь.
 import { drawTSD, drawImage, drawDMG as PAGES_DMG, C } from '../render/mfd.js';
-import { dist, bearing, fmtHdg, fmtClock, clamp, fmtInt, plural } from '../core/util.js';
+import { dist, bearing, fmtHdg, fmtClock, clamp, fmtInt, plural, angDiff, clockStr } from '../core/util.js';
 import { KINDS } from '../sim/catalog.js';
 import { SENSOR_NAMES } from '../sim/intel.js';
 import { GROUP_NAMES } from '../sim/systems.js';
@@ -388,14 +388,14 @@ export class SysStation extends Base {
   }
   update(dt) {
     this.t -= dt; if (this.t > 0) return; this.t = 0.5;
-    const G = this.G, sys = G.sys, af = G.airframe, cp = G.copilot;
+    const G = this.G, sys = G.sys, af = G.airframe;
     // схема повреждений
     const cv = this.cv;
     PAGES_DMG(cv.getContext('2d'), G, cv.width, cv.height);
     const dmg = af.summary();
     const L = af.level;
     const dt2 = `<div style="font-size:12.5px;line-height:1.45;margin-top:6px">${dmg.length ? dmg.map((c) => `<div><span style="color:${c.integrity > 0.55 ? 'var(--a)' : 'var(--r)'}">${esc(c.name)}</span> — ${Math.round(c.integrity * 100)}%${c.fire ? ' <b style="color:var(--r)">ПОЖАР</b>' : ''}</div>`).join('') : '<div class="dim">Планер цел. Повреждений нет.</div>'}</div>
-      <div class="dim" style="font-size:11.5px;margin-top:8px">АВТО — автоматика справляется сама. Если не справляется — напарник предложит решение (карточка). Вручную — только важные действия ниже.</div>`;
+      <div class="dim" style="font-size:11.5px;margin-top:8px">АВТО — автоматика справляется сама. Если не справляется — хозяин зоны (пилот, разведчик или оператор) предложит решение карточкой. Вручную — только важные действия ниже.</div>`;
     const dEl = this.body.querySelector('.dmgtxt');
     if (dEl.dataset.h !== dt2) { dEl.innerHTML = dt2; dEl.dataset.h = dt2; }
     // подсистемы
@@ -405,7 +405,8 @@ export class SysStation extends Base {
     const cards = SUBS.map((sb) => {
       const st = STATE_RU[sys.areaState(sb.id)];
       const sub = autoSub[sb.id];
-      const owner = cp.isMine(sb.id) ? `${cp.name}` : 'вы';
+      const own = G.crew.owner(sb.id);
+      const owner = own.isPlayer ? 'вы' : own.name;
       const isOpen = this.open === sb.id;
       const alerts = [...sys.alerts.values()].filter((a) => a.area === sb.id);
       return `<div class="syscard${isOpen ? ' open' : ''}" data-sub="${sb.id}">
@@ -454,17 +455,18 @@ export class FlightStation extends Base {
   }
   update(dt) {
     this.t -= dt; if (this.t > 0) return; this.t = 0.3;
-    const G = this.G, ac = G.ac, ap = ac.ap, sys = G.sys, cp = G.copilot;
+    const G = this.G, ac = G.ac, ap = ac.ap, sys = G.sys, cp = G.crew;
     const lim = sys.flightLimits();
     const el = this.body.firstChild;
+    if (cp.playerRole !== 'pilot') return this.requestMode(el, lim);
     const m = (k, n) => `<button class="chip${ap.mode === k ? ' on' : ''}" data-m="${k}" ${k !== 'MAN' && !lim.apOk ? 'disabled' : ''}>${n}</button>`;
-    const html = `<h3>${cp.control.flight === 'ai' ? `Пилотирует ${cp.name}` : 'Пилотируете вы'} · ${({ NORMAL: 'нормальный закон', ALTERNATE: 'резервный закон', DIRECT: 'АВАРИЙНЫЙ режим управления' })[lim.law]}</h3>
+    const html = `<h3>${cp.control.flight === 'ai' ? 'Автопилот ведёт по маршруту' : 'Пилотируете вы'} · ${({ NORMAL: 'нормальный закон', ALTERNATE: 'резервный закон', DIRECT: 'АВАРИЙНЫЙ режим управления' })[lim.law]}</h3>
       <div class="btns">${m('NAV', 'Маршрут')}${m('HDG', 'Курс')}${m('ORBIT', 'Вираж')}${m('MAN', 'Ручное')}<button class="chip${ap.at ? ' on' : ''}" data-at="1" ${lim.atOk ? '' : 'disabled'}>Автомат тяги</button><button class="chip${ap.dash ? ' on warn' : ''}" data-dash="1">Форсаж</button></div>
       <div class="kv"><span class="k">Курс</span><span><button class="chip" data-h="-10">−10</button> <b class="mono">${fmtHdg(ap.mode === 'HDG' ? ap.hdg : ac.hdg)}°</b> <button class="chip" data-h="10">+10</button></span>
       <span class="k">Высота</span><span><button class="chip" data-a="-2000">−2000</button> <b class="mono">${fmtInt(Math.round(ap.alt / 100) * 100)}</b> <button class="chip" data-a="2000">+2000</button> <span class="dim">потолок ${fmtInt(Math.round(ac.ceilingFt() / 100) * 100)}</span></span>
       <span class="k">Скорость</span><span><button class="chip" data-s="-0.02">−</button> <b class="mono">M${(ap.dash ? ac.maxMach() : ap.mach).toFixed(2)}</b> <button class="chip" data-s="0.02">+</button> <span class="dim">сейчас M${ac.mach.toFixed(2)}</span></span>
       <span class="k">Управляемость</span><span>рули ${Math.round(lim.ctrl * 100)}% · крен до ${Math.round(lim.maxBank)}° · ${lim.maxG.toFixed(1)}g${Math.abs(lim.rollBias) > 1 ? ` · тянет ${lim.rollBias > 0 ? 'вправо' : 'влево'}` : ''}${lim.sas ? '' : ' · демпферы выкл'}</span></div>
-      <h5>Кто пилотирует</h5><div class="btns"><button class="chip${cp.control.flight === 'ai' ? ' on' : ''}" data-cf="ai">${cp.name}</button><button class="chip${cp.control.flight === 'player' ? ' on' : ''}" data-cf="player">Я</button></div>
+      <h5>Рутина полёта</h5><div class="btns"><button class="chip${cp.control.flight === 'ai' ? ' on' : ''}" data-cf="ai">Автоматика: обходы и манёвры по запросам экипажа</button><button class="chip${cp.control.flight === 'player' ? ' on' : ''}" data-cf="player">Всё решаю сам</button></div>
       <h5>Аварийные действия</h5><div class="btns"><button class="chip warn" data-emg="home">Уходим домой</button><button class="chip danger" data-emg="land">Аварийная посадка на ближайшем аэродроме</button></div>
       <div class="dim" style="font-size:12px">На козырьке передней кабины — та же панель автопилота: кнопки AP, A/T, HDG, NAV, ALT, ORB можно нажимать прямо в кабине.</div>`;
     if (html === this.lastHtml) return;
@@ -477,8 +479,108 @@ export class FlightStation extends Base {
     el.querySelectorAll('[data-h]').forEach((b) => (b.onclick = () => { if (ap.mode !== 'HDG') { ap.mode = 'HDG'; ap.hdg = Math.round(ac.hdg); } ap.hdg = (ap.hdg + +b.dataset.h + 360) % 360; re(); }));
     el.querySelectorAll('[data-a]').forEach((b) => (b.onclick = () => { ap.alt = clamp(ap.alt + +b.dataset.a, 3000, ac.ceilingFt()); ap.altLocked = true; re(); }));
     el.querySelectorAll('[data-s]').forEach((b) => (b.onclick = () => { ap.dash = false; ap.mach = clamp(ap.mach + +b.dataset.s, 0.5, 0.92); re(); }));
-    el.querySelectorAll('[data-cf]').forEach((b) => (b.onclick = () => { cp.control.flight = b.dataset.cf; if (b.dataset.cf === 'ai' && ap.mode === 'MAN' && lim.apOk) ap.mode = ac.currentWp() ? 'NAV' : 'HDG'; G.comms.system(b.dataset.cf === 'ai' ? `${cp.name} пилотирует.` : 'Пилотируете вы.'); re(); }));
+    el.querySelectorAll('[data-cf]').forEach((b) => (b.onclick = () => { cp.control.flight = b.dataset.cf; if (b.dataset.cf === 'ai' && ap.mode === 'MAN' && lim.apOk) ap.mode = ac.currentWp() ? 'NAV' : 'HDG'; G.comms.system(b.dataset.cf === 'ai' ? 'Автоматика полёта: обходы и запросы экипажа выполняются без подтверждения.' : 'Все манёвры — по вашему решению.'); re(); }));
     el.querySelectorAll('[data-emg]').forEach((b) => (b.onclick = () => { if (b.dataset.emg === 'land') cp.emergencyLanding(); else cp.prepareEgress(true); re(); }));
+  }
+}
+
+// Для разведчика и оператора «Полёт» — это просьбы к пилоту, а не рули:
+// органы управления только в передней кабине.
+FlightStation.prototype.requestMode = function (el, lim) {
+  const G = this.G, ac = G.ac, ap = ac.ap, P = G.crew.pilot;
+  const mode = ap.mode === 'MAN' ? 'ручное' : { NAV: 'по маршруту', HDG: 'по курсу', ORBIT: 'вираж', EVADE: 'противоракетный манёвр' }[ap.mode];
+  const w = ac.currentWp();
+  const html = `<h3>Самолёт ведёт ${esc(P.name)} · ${mode}</h3>
+    <div class="kv"><span class="k">Курс</span><span class="mono">${fmtHdg(ac.hdg)}°${ap.mode === 'HDG' ? ` → ${fmtHdg(ap.hdg)}°` : ''}</span>
+    <span class="k">Высота</span><span class="mono">${fmtInt(Math.round(ac.altFt / 100) * 100)} фт${Math.abs(ap.alt - ac.altFt) > 400 ? ` → ${fmtInt(Math.round(ap.alt / 100) * 100)}` : ''} · потолок ${fmtInt(Math.round(ac.ceilingFt() / 100) * 100)}</span>
+    <span class="k">Скорость</span><span class="mono">M${ac.mach.toFixed(2)}</span>
+    <span class="k">Следующая точка</span><span>${w ? `${esc(w.name)} · ${Math.round(dist(ac.x, ac.y, w.x, w.y))} км · ${Math.max(1, Math.round(ac.etaTo(w.x, w.y) / 60))} мин` : '—'}</span>
+    <span class="k">Пилот сейчас</span><span>${esc(P.activity.text)}</span>
+    <span class="k">Управляемость</span><span>рули ${Math.round(lim.ctrl * 100)}% · крен до ${Math.round(lim.maxBank)}°${ac.turb > 0.28 ? ' · болтанка' : ''}</span></div>
+    <h5>Попросить пилота</h5><div class="btns">
+      <button class="chip" data-q="Ветров, 20 влево">20° влево</button><button class="chip" data-q="Ветров, 20 вправо">20° вправо</button>
+      <button class="chip" data-q="Ветров, набери ещё 5 тысяч">Выше на 5 тыс.</button><button class="chip" data-q="Ветров, снизься на 5 тысяч">Ниже на 5 тыс.</button>
+      <button class="chip" data-q="Ветров, встань в круг здесь">Вираж здесь</button><button class="chip" data-q="Ветров, иди к цели">К району задания</button></div>
+    <h5>Решения экипажа</h5><div class="btns"><button class="chip warn" data-q="Экипаж, уходим домой">Уходим домой</button><button class="chip danger" data-q="Командир, садимся на ближайший аэродром">Аварийная посадка</button></div>
+    <div class="dim" style="font-size:12px">Пилот выполняет просьбы с человеческой задержкой и докладывает. Можно и словами: «Ветров, курс 270», «Командир, нужна база — дай 20 вправо».</div>`;
+  if (html === this.lastHtml) return;
+  this.lastHtml = html;
+  el.innerHTML = html;
+  el.querySelectorAll('[data-q]').forEach((b) => (b.onclick = () => { this.say(b.dataset.q); this.app.audio.ui(); }));
+};
+
+// ---------------- ЗАЩИТА ----------------
+// Пост боевого оператора: угрозы и оборонительный комплекс. Точность
+// картины зависит от разведки: тип и диапазон станций — от разведчика.
+export class DefenseStation extends Base {
+  mount(tabs, body) {
+    this.body = body;
+    this.tab = this.tab || 'threats';
+    this.tabs(tabs, [['threats', 'Угрозы'], ['suite', 'Комплекс'], ['escort', 'Прикрытие']]);
+    this.renderTab();
+  }
+  renderTab() { this.lastHtml = ''; this.body.innerHTML = '<div class="st-col detail"></div>'; this.t = 0; this.update(0); }
+  update(dt) {
+    this.t -= dt; if (this.t > 0) return; this.t = 0.5;
+    const el = this.body.firstChild;
+    const html = this.tab === 'threats' ? this.threats() : this.tab === 'suite' ? this.suite() : this.escort();
+    if (html === this.lastHtml) return;
+    this.lastHtml = html;
+    el.innerHTML = html;
+    const G = this.G, sys = G.sys, d = sys.defense, re = () => { this.lastHtml = ''; this.t = 0; this.update(0); this.app.audio.ui(); };
+    el.querySelectorAll('[data-d]').forEach((b) => (b.onclick = () => {
+      const k = b.dataset.d, arg = b.dataset.arg;
+      if (k === 'ecm') { if (sys.ecmActive) { sys.ecmActive = false; sys.setMode('ecm', 'stby'); } else if (sys.avail('ecm')) { sys.ecmActive = true; sys.setMode('ecm', 'on'); } }
+      if (k === 'tune') { const tr = G.sensors.tracks.find((t) => t.id === arg); if (tr) d.tune(tr, G.crew.playerRole); }
+      if (k === 'auto') d.program = { kind: 'auto', band: null, src: null, by: null };
+      if (k === 'cm') G.combat.dispense(arg);
+      if (k === 'cmmode') d.cmMode = d.cmMode === 'auto' ? 'manual' : 'auto';
+      if (k === 'towed') this.result(d.towed.state === 'deployed' || d.towed.state === 'deploying' ? d.retractTowed() : d.deployTowed());
+      if (k === 'aam') { const a = G.crew.pic.airThreats().find((r) => r.a.id === arg)?.a; this.result(d.fire(a)); }
+      if (k === 'ask') this.say(arg);
+      if (k === 'deleg') G.crew.control.defense = G.crew.control.defense === 'ai' ? 'player' : 'ai';
+      re();
+    }));
+  }
+  threats() {
+    const G = this.G, ac = G.ac, pic = G.crew.pic, S = G.sensors;
+    const lv = ['Спокойно — угроз нет', 'Нас облучают обзорные станции', 'Нас сопровождают', 'ЗАХВАТ', 'РАКЕТА В ВОЗДУХЕ'][pic.level];
+    const rwr = S.rwr.slice().sort((a, b) => (b.lock - a.lock) || ((b.type === 'fc') - (a.type === 'fc')));
+    const rRows = rwr.slice(0, 8).map((r) => {
+      const tr = G.crew.combat.trackFor(r);
+      const what = tr && tr.progress >= 0.5 ? esc(tr.classText) : tr && tr.progress >= 0.25 ? `${tr.band}-диапазон, тип уточняется` : 'тип неизвестен — нужна разведка';
+      const range = tr?.fix && tr.fix.ok ? `≈${Math.round(dist(ac.x, ac.y, tr.fix.x, tr.fix.y))} км ±${tr.fix.errMaj.toFixed(0)}` : 'дальность неизвестна';
+      return `<div class="thr${r.lock ? ' lock' : ''}"><b>${r.lock ? 'ЗАХВАТ' : r.type === 'fc' ? 'НАВЕДЕНИЕ' : r.air ? 'БОРТ. РЛС' : 'ОБЗОР'}</b> ${clockStr(angDiff(ac.hdg, r.brg))} · ${what} · <span class="dim">${range}</span>${tr ? ` <button class="chip" data-d="tune" data-arg="${tr.id}" ${tr.progress < 0.25 ? 'disabled' : ''}>РЭП под ${tr.progress >= 0.25 ? tr.band : '?'}</button>` : ''}</div>`;
+    }).join('') || '<div class="dim">СПО молчит.</div>';
+    const aRows = pic.airThreats().slice(0, 6).map((r) => {
+      const src = r.src.has('ally') ? 'по данным «Ока» и прикрытия' : r.src.has('irs') ? 'по ИК-каналу, дальность — оценка' : 'только пеленг по СПО';
+      const can = G.sys.defense.canFire(r.a);
+      return `<div class="thr"><b>${esc(r.a.def?.short || 'ВОЗД.')}</b> ${clockStr(r.side ?? 0)} · ${r.d != null ? `${Math.round(r.d)} км` : '—'}${r.closure < -0.05 ? ' · <span style="color:var(--r)">сближается</span>' : r.closure > 0.05 ? ' · удаляется' : ''} · <span class="dim">${src}</span>${can.ok ? ` <button class="chip danger" data-d="aam" data-arg="${r.a.id}">Ракета самообороны</button>` : ''}</div>`;
+    }).join('') || '<div class="dim">Воздушных целей рядом нет.</div>';
+    const mis = G.combat.threatToUs().filter((m) => m.warned).map((m) => `<div class="thr lock"><b>РАКЕТА</b> ${clockStr(angDiff(ac.hdg, bearing(ac.x, ac.y, m.x, m.y)))} · ${Math.round(dist(ac.x, ac.y, m.x, m.y))} км · ГСН ${m.seeker === 'radar' ? 'радиолокационная' : 'тепловая'}</div>`).join('');
+    return `<h3 style="color:${pic.level >= 3 ? 'var(--r)' : pic.level ? 'var(--a)' : 'var(--g)'}">${lv}</h3>${mis}
+      <h5>СПО — кто нас облучает</h5>${rRows}
+      <h5>Воздушная обстановка</h5>${aRows}
+      <div class="dim" style="font-size:12px;margin-top:8px">СПО даёт направление и факт облучения. Тип, диапазон и место станции — от разведчика: чем лучше её данные, тем точнее настроена РЭП.</div>`;
+  }
+  suite() {
+    const G = this.G, sys = G.sys, d = sys.defense;
+    const tw = { stowed: 'на месте', deploying: `выходит, трос ${Math.round(d.towed.cable * 100)}%`, deployed: 'выпущена', lost: d.towed.spares ? 'потеряна, есть запасная' : 'потеряна' }[d.towed.state];
+    const cand = G.sensors.tracks.filter((t) => t.active && !t.air && t.progress >= 0.25 && (t.type === 'fc' || t.type == null)).slice(0, 4);
+    return `<h3>Оборонительный комплекс · готовность ${Math.round(d.readiness * 100)}%</h3>
+      <div class="kv"><span class="k">РЭП</span><span>${sys.avail('ecm') ? (d.ecmOn ? '<b style="color:var(--a)">ИЗЛУЧАЕТ</b>' : 'резерв') : '<b style="color:var(--r)">неисправна</b>'}${sys.by.ecm.lowPower ? ' · пониженная мощность' : ''} <button class="chip${d.ecmOn ? ' warn on' : ''}" data-d="ecm">${d.ecmOn ? 'Выключить' : 'Включить'}</button></span>
+      <span class="k">Программа</span><span>${esc(d.programText())} ${d.program.band ? '<button class="chip" data-d="auto">Широкополосная</button>' : ''}${cand.map((t) => `<button class="chip" data-d="tune" data-arg="${t.id}">${t.id} · ${t.band}</button>`).join('')}</span>
+      <span class="k">Ловушки</span><span>диполи ${sys.cm.chaff} · тепловые ${sys.cm.flares} · ${d.cmMode === 'auto' ? 'автомат по MAWS' : 'вручную'} <button class="chip" data-d="cm" data-arg="both">Отстрел</button><button class="chip" data-d="cmmode">${d.cmMode === 'auto' ? 'Вручную' : 'В автомат'}</button></span>
+      <span class="k">Буксируемая ЛЦ</span><span>${tw} <button class="chip" data-d="towed" ${d.towed.state === 'lost' && !d.towed.spares ? 'disabled' : ''}>${d.towed.state === 'deployed' || d.towed.state === 'deploying' ? 'Убрать' : 'Выпустить'}</button></span>
+      <span class="k">Ракеты самообороны</span><span>${d.aam} из 2 · только по атакующей цели ближе 28 км</span>
+      <span class="k">Рутина защиты</span><span>${G.crew.control.defense === 'ai' ? 'автоматика' : 'вручную'} <button class="chip" data-d="deleg">${G.crew.control.defense === 'ai' ? 'Забрать себе' : 'Доверить автоматике'}</button></span></div>
+      <div class="dim" style="font-size:12px;margin-top:8px">Своя РЭП демаскирует и глушит собственную РТР: разведчик слышит хуже. Программа под конкретный диапазон эффективнее и меньше мешает. Буксируемая ловушка уводит ракеты с радиолокационной ГСН, но рвётся на резких манёврах и сверхзвуке.</div>`;
+  }
+  escort() {
+    const G = this.G, ac = G.ac;
+    const f = G.allies.alive().filter((x) => x.role === 'fighter');
+    const rows = f.map((x) => `<div class="crewrow"><div><div class="nm">${esc(x.call)}</div><div class="ds">${esc(describeDirective(x.dir, x.roe))} · ${Math.round(dist(x.x, x.y, ac.x, ac.y))} км · ракет ${x.missiles}</div></div><button class="chip" data-d="ask" data-arg="${esc(x.call)}, отожмите их от нас, в бой не вступать">Отжать</button><button class="chip" data-d="ask" data-arg="${esc(x.call)}, держитесь ближе к нам">Ближе</button></div>`).join('');
+    return `<h3>Истребители сопровождения</h3>${rows || '<div class="dim">В этом вылете прикрытия нет.</div>'}<div class="dim" style="font-size:12px;margin-top:8px">Оператор сам просит прикрытие отжать сближающуюся группу. Приказы можно отдавать и словами.</div>`;
   }
 }
 
@@ -510,10 +612,12 @@ export class CommsStation extends Base {
       const st = f.lost ? 'потерян' : f.gone ? 'на базе' : describeDirective(f.dir, f.roe);
       return `<div class="crewrow"><div><div class="nm">${f.call} <span class="dim">· ${esc(f.def.name)}</span></div><div class="ds">${esc(CREW_DEFS[f.key].desc)}</div><div class="ds">Сейчас: ${esc(st)} · ${Math.round(dist(f.x, f.y, G.ac.x, G.ac.y))} км · доверие: ${crewTrustText(cr?.trust ?? 0.5)}</div></div><button class="chip" data-k="${f.key}">Канал</button></div>`;
     }).join('');
-    const html = `<h3>Экипажи сопровождения</h3>${rows}<div class="dim" style="font-size:12px;margin-top:8px">Пишите естественно: «Сокол-2, что у вас по северному сектору?», «Не вступайте в бой, просто не дайте им приблизиться к нам», «Шёпот, глуши северо-восток», «Колодец, нужна заправка».</div>`;
+    const own = G.crew.members.map((m) => `<div class="crewrow r-${m.key}"><div><div class="nm">${esc(m.isPlayer ? `Вы · ${m.title}` : `${m.full} · ${m.title}`)}</div><div class="ds">${esc(m.isPlayer ? 'Ваш пост' : `Сейчас: ${m.activity.text}`)} · видит: ${esc(G.crew.pic.view(m.key))}</div></div>${m.isPlayer ? '' : `<button class="chip" data-c="${m.key}">Обратиться</button>`}</div>`).join('');
+    const html = `<h3>Наш экипаж</h3>${own}<h3>Экипажи сопровождения</h3>${rows}<div class="dim" style="font-size:12px;margin-top:8px">Пишите естественно: «Сокол-2, что у вас по северному сектору?», «Не вступайте в бой, просто не дайте им приблизиться к нам», «Шёпот, глуши северо-восток», «Колодец, нужна заправка».</div>`;
     if (html === this.lastHtml) return;
     this.lastHtml = html;
     el.innerHTML = html;
     el.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => { const s = document.getElementById('chan'); s.value = b.dataset.k; G.comms.channel = b.dataset.k; document.getElementById('chat-in').focus(); }));
+    el.querySelectorAll('[data-c]').forEach((b) => (b.onclick = () => { const s = document.getElementById('chan'); s.value = `crew:${b.dataset.c}`; G.comms.channel = 'copilot'; document.getElementById('chat-in').focus(); }));
   }
 }

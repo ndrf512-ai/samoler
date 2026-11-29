@@ -361,7 +361,7 @@ export class Sensors {
 
   activeTracks() { return this.tracks.filter((t) => t.active); }
 
-  // Самый «интересный» сигнал — для реплик напарника
+  // Самый «интересный» сигнал — для докладов разведчика
   mostInteresting() {
     let best = null, bs = -1;
     for (const t of this.tracks) {

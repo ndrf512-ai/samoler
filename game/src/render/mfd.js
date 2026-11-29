@@ -531,10 +531,14 @@ export function drawCREW(ctx, G, w, h) {
   frame(ctx, w, h, 'CREW/COMM', G.sys.ok('comms') ? 'SECURE' : 'DEGR');
   const fs = w * 0.032;
   ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-  const cp = G.copilot;
-  ctx.font = F(fs); ctx.fillStyle = C.y;
-  ctx.fillText(`${cp.name.toUpperCase()}: ${cp.activity.text}`.slice(0, 40), w * 0.04, h * 0.17);
-  let y = h * 0.3;
+  let y = h * 0.15;
+  ctx.font = F(fs * 0.9);
+  for (const m of G.crew.members) {
+    ctx.fillStyle = { pilot: '#7fd3ff', recon: '#9cff8a', combat: '#ffb347' }[m.key];
+    ctx.fillText(`${m.short.padEnd(9)}${m.isPlayer ? '—' : m.activity.text}`.slice(0, 40), w * 0.04, y);
+    y += h * 0.085;
+  }
+  y += h * 0.03;
   for (const f of G.allies.flights) {
     if (f.gone) continue;
     ctx.fillStyle = f.lost ? C.r : f.pending ? C.a : C.g;
@@ -570,5 +574,79 @@ export function drawAPP(ctx, G, w, h) {
   });
 }
 
-PAGES.EICAS = drawEICAS; PAGES.DMG = drawDMG; PAGES.MSN = drawMSN; PAGES.CREW = drawCREW; PAGES.APP = drawAPP;
+// ---------- СПО: круговой индикатор облучения, ракеты, воздушные цели ----------
+export function drawRWR(ctx, G, w, h) {
+  const pic = G.crew.pic, ac = G.ac;
+  frame(ctx, w, h, 'RWR/MAWS', ['CLEAR', 'SEARCH', 'TRACK', 'LOCK', 'MISSILE'][pic.level]);
+  const cx = w / 2, cy = h * 0.55, R = Math.min(w, h) * 0.4;
+  ctx.strokeStyle = C.g2; ctx.lineWidth = 1.5;
+  for (const k of [0.33, 0.66, 1]) { ctx.beginPath(); ctx.arc(cx, cy, R * k, 0, Math.PI * 2); ctx.stroke(); }
+  ctx.beginPath(); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.stroke();
+  // самолёт в центре
+  ctx.fillStyle = C.w; ctx.beginPath(); ctx.moveTo(cx, cy - 8); ctx.lineTo(cx + 9, cy + 6); ctx.lineTo(cx - 9, cy + 6); ctx.fill();
+  const blink = Math.floor(performance.now() / 300) % 2 === 0;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const r of G.sensors.rwr) {
+    const a = angDiff(ac.hdg, r.brg) * DEG;
+    // близость по уровню сигнала: захват и наведение — ближе к центру
+    const k = r.lock ? 0.3 : r.type === 'fc' ? 0.5 : r.air ? 0.62 : 0.85;
+    const x = cx + Math.sin(a) * R * k, y = cy - Math.cos(a) * R * k;
+    ctx.fillStyle = r.lock ? (blink ? C.r : C.a) : r.type === 'fc' ? C.a : C.g;
+    ctx.font = F(Math.round(w * 0.05));
+    ctx.fillText(r.sym, x, y);
+    if (r.lock) { ctx.strokeStyle = C.r; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, w * 0.05, 0, Math.PI * 2); ctx.stroke(); }
+  }
+  for (const m of G.combat.threatToUs()) {
+    if (!m.warned) continue;
+    const a = angDiff(ac.hdg, bearing(ac.x, ac.y, m.x, m.y)) * DEG;
+    const d = clamp(dist(ac.x, ac.y, m.x, m.y) / 30, 0.08, 1);
+    const x = cx + Math.sin(a) * R * d, y = cy - Math.cos(a) * R * d;
+    ctx.fillStyle = blink ? C.r : C.w; ctx.font = F(Math.round(w * 0.06)); ctx.fillText('M', x, y);
+  }
+  for (const r of pic.airThreats()) {
+    const a = (r.side ?? 0) * DEG;
+    const d = r.d != null ? clamp(r.d / 150, 0.1, 1) : 1;
+    const x = cx + Math.sin(a) * R * d, y = cy - Math.cos(a) * R * d;
+    ctx.strokeStyle = r.closure < -0.05 ? C.a : C.c; ctx.lineWidth = 2;
+    ctx.strokeRect(x - 6, y - 6, 12, 12);
+  }
+  const d = G.sys.defense;
+  ctx.font = F(Math.round(w * 0.035)); ctx.textAlign = 'left'; ctx.fillStyle = d.ecmOn ? C.a : C.g2;
+  ctx.fillText(`ECM ${d.ecmOn ? 'ON' : 'SBY'} ${d.program.band || 'WB'}`, w * 0.03, h * 0.93);
+  ctx.textAlign = 'right'; ctx.fillStyle = C.g2;
+  ctx.fillText(`CH${G.sys.cm.chaff} FL${G.sys.cm.flares}`, w * 0.97, h * 0.93);
+}
+
+// ---------- оборонительный комплекс ----------
+export function drawDEF(ctx, G, w, h) {
+  const d = G.sys.defense, sys = G.sys;
+  frame(ctx, w, h, 'DEF SUITE', `RDY ${Math.round(d.readiness * 100)}%`);
+  const fs = w * 0.045;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const row = (y, k, v, col) => { ctx.font = F(fs * 0.8); ctx.fillStyle = C.g2; ctx.fillText(k, w * 0.05, y); ctx.font = F(fs); ctx.fillStyle = col; ctx.fillText(v, w * 0.38, y); };
+  row(h * 0.2, 'ECM', !sys.avail('ecm') ? 'FAIL' : d.ecmOn ? 'RADIATE' : 'STBY', !sys.avail('ecm') ? C.r : d.ecmOn ? C.a : C.g);
+  row(h * 0.32, 'PROG', d.program.band ? `${d.program.kind === 'deceive' ? 'RGPO' : 'NOISE'} ${d.program.band}` : 'WIDEBAND', d.program.band ? C.g : C.y);
+  row(h * 0.44, 'CMDS', `${d.cmMode === 'auto' ? 'AUTO' : 'MAN'} C${sys.cm.chaff} F${sys.cm.flares}`, sys.ok('cmds') ? C.g : C.r);
+  row(h * 0.56, 'TOWED', { stowed: 'STOWED', deploying: `OUT ${Math.round(d.towed.cable * 100)}%`, deployed: 'DEPLOYED', lost: d.towed.spares ? 'LOST/SPARE' : 'LOST' }[d.towed.state], d.towed.state === 'deployed' ? C.c : d.towed.state === 'lost' ? C.a : C.g);
+  row(h * 0.68, 'AAM', `${d.aam}/2`, d.aam ? C.g : C.dim);
+  row(h * 0.8, 'MAWS', sys.ok('maws') ? 'ACTIVE' : 'FAIL', sys.ok('maws') ? C.g : C.r);
+  ctx.fillStyle = C.g2; ctx.fillRect(w * 0.05, h * 0.9, w * 0.9, 4);
+  ctx.fillStyle = C.g; ctx.fillRect(w * 0.05, h * 0.9, w * 0.9 * d.readiness, 4);
+}
+
+// Помехи на экране: повреждённая авионика, перегрев, своя РЭП, просадка питания
+export function screenNoise(ctx, w, h, k) {
+  if (k <= 0) return;
+  const t = performance.now();
+  const n = Math.ceil(k * 14);
+  for (let i = 0; i < n; i++) {
+    const y = ((NOISE[(i * 37 + Math.floor(t / 70)) % 4096] * h) | 0);
+    const hh = 1 + NOISE[(i * 13 + Math.floor(t / 50)) % 4096] * 7 * k;
+    ctx.fillStyle = `rgba(${150 + (i % 3) * 30},${200 - (i % 2) * 60},${180},${0.15 + k * 0.35})`;
+    ctx.fillRect(0, y, w, hh);
+  }
+  if (k > 0.5 && NOISE[Math.floor(t / 90) % 4096] < k * 0.25) { ctx.fillStyle = 'rgba(0,0,0,0.85)'; ctx.fillRect(0, 0, w, h); }
+}
+
+PAGES.EICAS = drawEICAS; PAGES.DMG = drawDMG; PAGES.MSN = drawMSN; PAGES.CREW = drawCREW; PAGES.APP = drawAPP; PAGES.RWR = drawRWR; PAGES.DEF = drawDEF;
 export { dist };
