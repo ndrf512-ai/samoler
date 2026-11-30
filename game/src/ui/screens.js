@@ -273,6 +273,7 @@ export class Screens {
       <h5>Качество графики</h5>${seg('quality', [['low', 'Экономно'], ['mid', 'Средне'], ['high', 'Высоко']])}
       <h5>Графика${s.gfxLost ? ' <span class="dim" style="font-weight:400">— видеочип сбрасывал графику, включён безопасный режим</span>' : s.gfx === 'auto' && s.gfxAutoCompat ? ' <span class="dim" style="font-weight:400">— автоматически включена совместимость</span>' : ''}</h5>${seg('gfx', [['auto', 'Авто'], ['compat', 'Совместимость'], ['full', 'Полная']])}
       <p class="dim" style="font-size:12px;margin:2px 0 6px">Если картинка засвечена или белая — выберите «Совместимость»: без теней и отражений, простые материалы. Тени и отражения включаются только на качестве «Высоко».</p>
+      <p class="dim mono" style="font-size:10px;margin:0 0 6px;opacity:.7">${this.app.diagText ? this.app.diagText() : ''}</p>
       <h5>Яркость дисплеев</h5>${seg('mfd', [[0.6, 'Ночная'], [1, 'Обычная'], [1.3, 'Яркая']])}
       <h5>Подсветка кабины</h5>${seg('flood', [[0.15, 'Минимум'], [0.5, 'Мягкая'], [1, 'Яркая']])}
       <div class="btns" style="margin-top:12px"><button class="chip primary" data-a="back">Готово</button><button class="chip danger" data-a="wipe">Сбросить карьеру</button></div></div></div>`);

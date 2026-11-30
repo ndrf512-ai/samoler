@@ -118,7 +118,7 @@ export class Cockpit {
     this.interior = new THREE.Group();
     this.scene.add(this.interior);
     this.build();
-    this.exterior = new Airframe3D(this.scene);
+    this.exterior = new Airframe3D(this.scene, { hi: quality === 'high' });
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.envScene = new THREE.Scene();
     this.envMat = new THREE.MeshBasicMaterial({ side: THREE.BackSide, vertexColors: true });
@@ -436,22 +436,15 @@ export class Cockpit {
     this.sun.shadow.camera.near = 0.5; this.sun.shadow.camera.far = 14;
     this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.02;
     this.sun.target.position.set(0, -0.2, 1.1);
-    this.moon = new THREE.DirectionalLight(0x8090c0, 0);
-    this.scene.add(this.amb, this.hemi, this.sun, this.sun.target, this.moon, this.moon.target);
-    this.flood = [];
-    for (const k of ['pilot', 'recon', 'combat']) {
-      const g = SEG.find((x) => x.key === k), e = SEATS[k].eye;
-      const l = new THREE.PointLight(0xffc890, 0.4, 2.0, 1.6);
-      l.position.set(0, g.c - 0.12, e.z + 0.25);
-      this.interior.add(l);
-      this.flood.push(l);
-    }
-    this.panelGlow = new THREE.PointLight(0xa8d8e0, 0.15, 2.4, 2);
-    this.panelGlow.position.set(0, -0.2, 0.6);
-    this.interior.add(this.panelGlow);
-    this.alarm = new THREE.PointLight(0xff2a1a, 0, 3.5, 2);
-    this.alarm.position.set(0, 0.3, 1.0);
-    this.interior.add(this.alarm);
+    // Луна светит тем же источником, что и солнце (их не бывает видно ярко одновременно):
+    // каждый источник света — это расчёт на каждом пикселе кабины, а видеочипу телефона
+    // это тяжело. В кабине одна лампа — над креслом игрока; тревога и подсветка пультов
+    // окрашивают рассеянный свет, а не добавляют ламп.
+    this.scene.add(this.amb, this.hemi, this.sun, this.sun.target);
+    this.floodLamp = new THREE.PointLight(0xffc890, 0.4, 3.6, 1.3);
+    this.floodCol = new THREE.Color(0xffc890);
+    this.interior.add(this.floodLamp);
+    this.alarmCol = new THREE.Color(0xff2a1a);
     this.raycaster = new THREE.Raycaster();
     this.frameN = 0;
   }
@@ -459,6 +452,8 @@ export class Cockpit {
   setSeat(seat) {
     this.seatRole = normSeat(seat);
     this.eye.copy(SEATS[this.seatRole].eye);
+    const sg = this.SEG.find((x) => x.key === this.seatRole), e = SEATS[this.seatRole].eye;
+    if (this.floodLamp) this.floodLamp.position.set(0, sg.c - 0.1, e.z - 0.15); // чуть впереди головы: освещает пульт и борта
     for (const [k, c] of Object.entries(this.crew)) c.setSelf(k === this.seatRole);
     this.recenter();
   }
@@ -579,18 +574,28 @@ export class Cockpit {
     this.amb.intensity = 0.08 + day * 0.1 + (this.compat ? 0.35 : 0);
     this.hemi.intensity = (0.16 + day * 0.34) * (this.envOk ? 1 : 1.25) + env.flash * 2;
     this.hemi.color.copy(env.skyColor);
-    this.sun.intensity = env.sunInt * 1.9;
-    this.sun.color.copy(env.sunColor);
-    this.sun.position.copy(this.sun.target.position).addScaledVector(env.sunLocal, 6);
-    this.moon.intensity = night * 0.35 * (env.moonUp ? 1 : 0.3);
-    this.moon.position.set(0.3, 1, -0.4);
+    // днём — солнце, ночью тот же источник — луна
+    const moonI = night * 0.35 * (env.moonUp ? 1 : 0.3);
+    const sunI = env.sunInt * 1.9;
+    if (sunI >= moonI) {
+      this.sun.intensity = sunI;
+      this.sun.color.copy(env.sunColor);
+      this.sun.position.copy(this.sun.target.position).addScaledVector(env.sunLocal, 6);
+    } else {
+      this.sun.intensity = moonI;
+      this.sun.color.setHex(0x8090c0);
+      this.sun.position.copy(this.sun.target.position).add(V(0.3, 1, -0.4).multiplyScalar(6));
+    }
     const flood = G.settings?.flood ?? 0.5;
     const elec = G.sys.elec;
     const lightsPower = elec.bus.ESS.powered ? (elec.mode === 'EMERG' ? 0.35 : 1) : 0;
-    for (const l of this.flood) l.intensity = (0.1 + night * 0.85) * flood * 1.7 * lightsPower;
+    this.floodLamp.intensity = (0.1 + night * 0.85) * flood * 2.4 * lightsPower;
     for (const d of this.domes) d.material.color.setRGB(0.19 + flood * 0.8 * night * lightsPower, 0.15 + flood * 0.62 * night * lightsPower, 0.09 + flood * 0.38 * night * lightsPower);
     for (const m of this.legendMats) m.emissiveIntensity = (0.1 + night * 0.7) * lightsPower;
-    this.panelGlow.intensity = (0.05 + night * 0.16) * lightsPower;
+    // подсветка пультов — голубоватая добавка к рассеянному свету
+    // а заливающий свет соседних плафонов — тёплая добавка к нему же
+    this.amb.intensity += (0.04 + night * 0.12) * lightsPower + night * flood * 0.3 * lightsPower;
+    this.amb.color.setRGB(1, 1, 1).lerp(new THREE.Color(0xa8d8e0), night * 0.3 * lightsPower).lerp(this.floodCol, night * flood * 0.5 * lightsPower);
     this.glassM.opacity = 0.05 + night * 0.08;
     this.envT -= dt;
     if (this.envOk && (this.envT <= 0 || !this.scene.environment)) { this.envT = 20; this.updateEnv(env); }
@@ -601,7 +606,8 @@ export class Cockpit {
     const blink = Math.floor(performance.now() / 400) % 2 === 0;
     this.master[0].material.color.setHex(warn && blink && !G.ackWarn ? 0xff3322 : 0x220a06);
     this.master[1].material.color.setHex(amber && !G.ackCaut ? 0xffaa22 : 0x1a1005);
-    this.alarm.intensity = warn && blink && !G.ackWarn ? 0.5 : 0;
+    // мигающая тревога заливает кабину красным
+    if (warn && blink && !G.ackWarn) { this.amb.color.lerp(this.alarmCol, 0.75); this.amb.intensity += 0.22; }
     G.sys.eng.forEach((e, i) => this.fireHandles[i].material.emissive.setHex(e.fire ? (blink ? 0xff2010 : 0x601008) : 0x000000));
     this.emconKnob.rotation.y = G.sys.emcon * 0.9;
     this.emconKnob.material.emissive.setHex([0x103020, 0x302808, 0x081830][G.sys.emcon]);

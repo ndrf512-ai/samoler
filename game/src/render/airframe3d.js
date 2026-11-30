@@ -49,11 +49,14 @@ export function surfY(x, z, upper = true) {
 }
 
 // ---------- текстуры ----------
-function skinTextures() {
-  const W = 2048, H = 1024;
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-  const bump = document.createElement('canvas'); bump.width = W; bump.height = H;
+// hi — полное разрешение (2048×1024) и рельеф панелей; иначе 1024×512 без карты рельефа:
+// вчетверо меньше видеопамяти и заметно меньше работы на каждом пикселе.
+function skinTextures(hi = true) {
+  const W = 2048, H = 1024, k = hi ? 1 : 0.5; // рисуем в координатах 2048×1024
+  const cv = document.createElement('canvas'); cv.width = W * k; cv.height = H * k;
+  const bump = document.createElement('canvas'); bump.width = hi ? W : 4; bump.height = hi ? H : 4;
   const c = cv.getContext('2d'), b = bump.getContext('2d');
+  c.scale(k, k);
   // координаты плана: u = (x + 26)/52, v = (z + 6)/33
   const P = (x, z) => [((x + 26) / 52) * W, ((z + 6) / 33) * H];
   // радиопоглощающее покрытие — тёмно-серое, матовое
@@ -110,7 +113,7 @@ function skinTextures() {
     for (let i = 0; i < 9; i++) { c.strokeStyle = 'rgba(0,0,0,0.5)'; c.beginPath(); c.moveTo(u, v + i * (v2 - v) / 9); c.lineTo(u2, v + i * (v2 - v) / 9); c.stroke(); }
   }
   const map = new THREE.CanvasTexture(cv); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
-  const bm = new THREE.CanvasTexture(bump);
+  const bm = hi ? new THREE.CanvasTexture(bump) : null;
   return { map, bump: bm };
 }
 
@@ -164,13 +167,13 @@ const SURFACES = [
 const inSurface = (x) => SURFACES.find((s) => Math.abs(x) >= s.x0 && Math.abs(x) <= s.x1);
 
 export class Airframe3D {
-  constructor(scene) {
+  constructor(scene, opts = {}) {
     this.scene = scene;
     this.g = new THREE.Group();
     scene.add(this.g);
-    const tx = skinTextures();
+    const tx = skinTextures(opts.hi !== false);
     this.flexU = { uFlex: { value: 0 }, uFlut: { value: 0 }, uTime: { value: 0 } };
-    this.skin = new THREE.MeshStandardMaterial({ color: 0x8a9097, map: tx.map, bumpMap: tx.bump, bumpScale: 1.2, roughness: 0.72, metalness: 0.12, envMapIntensity: 0.35 });
+    this.skin = new THREE.MeshStandardMaterial({ color: 0x8a9097, map: tx.map, ...(tx.bump ? { bumpMap: tx.bump, bumpScale: 1.2 } : {}), roughness: 0.72, metalness: 0.12, envMapIntensity: 0.35 });
     this.skin.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, this.flexU);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uFlex; uniform float uFlut; uniform float uTime;')
@@ -382,8 +385,9 @@ export class Airframe3D {
       this.g.add(flame);
       fx[id] = { p, puffs, flame, scorch: [] };
     }
-    this.fireLamp = new THREE.PointLight(0xff6a20, 0, 30, 2);
-    this.g.add(this.fireLamp);
+    // отсвет пожара — через свечение материалов, без отдельной лампы (лампа стоила бы
+    // расчёта на каждом пикселе всей сцены)
+    this.fireLamp = { intensity: 0, position: new THREE.Vector3() };
     this.contrails = [-1, 1].map((sx) => {
       const arr = [];
       for (let i = 0; i < 12; i++) { const s = new THREE.Sprite(mk(0xffffff, false)); s.position.set(sx * ENG_X, -1.0, this.nozzleZ + 2 + i * i * 2.4); this.g.add(s); arr.push(s); }
@@ -480,6 +484,7 @@ export class Airframe3D {
     }
     this.fireLamp.intensity = maxFire > 0.02 ? maxFire * (5 + Math.random() * 3) : 0;
     if (firePos) this.fireLamp.position.copy(firePos);
+    if (maxFire > 0.02) this.hot.emissive.setRGB(0.7 * maxFire, 0.22 * maxFire, 0.03 * maxFire);
     // инверсионные следы
     const con = G.weather.contrail(ac.altFt) ? 1 : 0;
     this.contrails.forEach((arr, side) => {

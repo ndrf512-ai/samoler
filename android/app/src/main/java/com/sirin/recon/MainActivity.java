@@ -270,6 +270,22 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             v.vibrate(VibrationEffect.createOneShot(Math.max(5, Math.min(1000, ms)), VibrationEffect.DEFAULT_AMPLITUDE));
         }
 
+        // Полный перезапуск процесса: после сброса графики видеочипом WebView
+        // не даёт заново создать WebGL, пока процесс приложения жив.
+        @JavascriptInterface
+        public void restartApp() {
+            ui.post(() -> {
+                Intent i = new Intent(MainActivity.this, RestartActivity.class);
+                i.putExtra(RestartActivity.EXTRA_PID, android.os.Process.myPid());
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                overridePendingTransition(0, 0);
+                finish();
+                // процесс добьёт RestartActivity; на всякий случай выходим сами
+                ui.postDelayed(() -> Runtime.getRuntime().exit(0), 1500);
+            });
+        }
+
         @JavascriptInterface
         public void exitApp() {
             ui.post(MainActivity.this::finishAndRemoveTask);

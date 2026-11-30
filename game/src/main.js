@@ -13,6 +13,8 @@ import { createGame } from './sim/game.js';
 import { DEG, clamp, FT2KM } from './core/util.js';
 
 const $ = (id) => document.getElementById(id);
+const VERSION = '1.3.4';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class App {
   constructor() {
@@ -27,11 +29,15 @@ class App {
 
   async boot() {
     $('ld-sub').textContent = 'запуск графики…';
-    await new Promise((r) => setTimeout(r, 30));
-    const canvas = $('gl');
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.settings.quality !== 'low' && !this.safe, powerPreference: this.safe ? 'default' : 'high-performance' });
+    this.showDiag();
+    await sleep(30);
+    try { this.renderer = await this.makeRenderer(); } catch (e) { this.gfxFail(e); return; }
+    const canvas = this.renderer.domElement;
+    this.gpu = this.gpuName();
+    if (this.settings.gpu !== this.gpu) { this.settings.gpu = this.gpu; Store.saveSettings(this.settings); }
+    this.showDiag();
     // Видеочип телефона может сбросить графику (потеря WebGL-контекста): холст становится
-    // белым, а интерфейс продолжает работать. Перезапускаемся в безопасном режиме.
+    // белым, а интерфейс продолжает работать. Перезапускаем игру в безопасном режиме.
     canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.onGpuLost(); }, false);
     this.renderer.autoClear = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -43,7 +49,9 @@ class App {
     this.w3d = new World3D(this.renderer, this.world);
     this.career = loadCareer();
     if (this.career) this.career.world = this.world;
-    this.cockpit = new Cockpit(this.renderer, this.career?.playerRole || 'pilot', this.settings.quality);
+    // безопасный режим: обшивка снаружи — в пониженном разрешении, грозы — меньше облаков
+    this.w3d.lite = this.safe;
+    this.cockpit = new Cockpit(this.renderer, this.career?.playerRole || 'pilot', this.safe ? 'low' : this.settings.quality);
     this.hud = new Hud(this);
     this.screens = new Screens(this);
     this.applySettings();
@@ -57,8 +65,17 @@ class App {
     $('ld-sub').textContent = this.safe ? 'безопасный режим графики: подготовка…' : 'подготовка графики…';
     try {
       this.cockpit.update(this.ambientG, 0.016, this.envLight(this.ambientG, new THREE.Quaternion()));
-      if (this.renderer.compileAsync) { await this.renderer.compileAsync(this.cockpit.scene, this.cockpit.camera); await this.renderer.compileAsync(this.w3d.scene, this.w3d.camera); }
+      // включаем на время и скрытое (шасси, аэродромы, огни), чтобы при старте вылета
+      // не компилировать шейдеры посреди кадра
+      const hidden = [];
+      const skip = (o) => o === this.w3d.deck && this.w3d.compat; // в совместимости облачный слой не рисуем вовсе
+      for (const sc of [this.cockpit.scene, this.w3d.scene]) sc.traverse((o) => { if (!o.visible && !skip(o)) { hidden.push(o); o.visible = true; } });
+      try {
+        if (this.renderer.compileAsync) { await this.renderer.compileAsync(this.cockpit.scene, this.cockpit.camera); await this.renderer.compileAsync(this.w3d.scene, this.w3d.camera); }
+        else { this.renderer.compile(this.cockpit.scene, this.cockpit.camera); this.renderer.compile(this.w3d.scene, this.w3d.camera); }
+      } finally { for (const o of hidden) o.visible = false; }
     } catch (e) { /* не критично */ }
+    if (this.gpuLost) return;
     this.scheduleWhiteChecks();
     $('loading').classList.add('hidden');
     this.screens.title();
@@ -289,13 +306,112 @@ class App {
     const s = this.settings;
     s.gfxLost = (s.gfxLost || 0) + 1;
     s.gfxAutoCompat = true;
+    s.lastLoss = this.lossInfo();
     Store.saveSettings(s);
     try { this.voice?.stop(); } catch (e) { /* ignore */ }
     if (this.G) this.G.paused = true;
-    const l = $('loading');
-    l.classList.remove('hidden');
-    $('ld-sub').textContent = s.gfxLost > 1 ? 'Видеочип телефона снова сбросил графику. Перезапуск с минимальной нагрузкой…' : 'Видеочип телефона сбросил графику. Перезапуск в безопасном режиме…';
-    setTimeout(() => location.reload(), 1800);
+    $('loading').classList.remove('hidden');
+    this.showDiag();
+    $('ld-sub').textContent = s.gfxLost > 1 ? 'Видеочип телефона снова сбросил графику. Перезапуск игры с минимальной нагрузкой…' : 'Видеочип телефона сбросил графику. Перезапуск игры в безопасном режиме…';
+    // Перезагрузки страницы мало: после сброса система не даёт WebGL этому процессу.
+    // Перезапускаем приложение целиком (новый процесс), в браузере — страницу.
+    setTimeout(() => this.restartApp(), 1500);
+  }
+
+  restartApp() {
+    const s = this.settings;
+    s.restartAt = Date.now();
+    Store.saveSettings(s);
+    if (window.AndroidBridge?.restartApp) { try { window.AndroidBridge.restartApp(); return; } catch (e) { /* старая оболочка */ } }
+    location.reload();
+  }
+
+  // Создание WebGL: несколько попыток со всё более простыми параметрами. Сразу после
+  // сброса видеочипа система может несколько секунд отказывать — ждём и пробуем снова.
+  async makeRenderer() {
+    const s = this.settings;
+    const tries = [
+      { antialias: s.quality !== 'low' && !this.safe, powerPreference: this.safe ? 'default' : 'high-performance' },
+      { antialias: false, powerPreference: 'default' },
+      { antialias: false, powerPreference: 'low-power', stencil: false, failIfMajorPerformanceCaveat: false },
+    ];
+    let last = null;
+    const until = performance.now() + 15000;
+    for (let round = 1; ; round++) {
+      for (const o of tries) {
+        try {
+          const r = new THREE.WebGLRenderer({ canvas: this.freshCanvas(), ...o });
+          if (o !== tries[0]) { this.safe = true; s.gfxAutoCompat = true; }
+          return r;
+        } catch (e) { last = e; }
+      }
+      if (performance.now() > until) break;
+      $('ld-sub').textContent = `Видеочип ещё не готов после сбоя — жду и пробую снова (${round})…`;
+      await sleep(3000);
+    }
+    throw last || new Error('WebGL недоступен');
+  }
+  // неудачная попытка может «испортить» холст — для каждой берём новый
+  freshCanvas() {
+    const old = $('gl');
+    if (!old.dataset.tried) { old.dataset.tried = '1'; return old; }
+    const c = document.createElement('canvas');
+    c.id = 'gl'; c.dataset.tried = '1';
+    old.replaceWith(c);
+    return c;
+  }
+
+  // WebGL так и не дали: объясняем, предлагаем перезапуск (один раз — сами)
+  gfxFail(e) {
+    console.error(e);
+    const s = this.settings;
+    s.gfxLost = Math.max(1, s.gfxLost || 0);
+    s.gfxAutoCompat = true;
+    Store.saveSettings(s);
+    const android = !!window.AndroidBridge?.restartApp;
+    const recently = Date.now() - (s.restartAt || 0) < 90000;
+    $('loading').classList.remove('hidden');
+    $('ld-act').classList.remove('hidden');
+    $('ld-restart').onclick = () => this.restartApp();
+    this.showDiag(e && e.message);
+    if (android && !recently) {
+      $('ld-sub').textContent = 'Система не дала игре видеочип после сбоя графики. Перезапускаю игру…';
+      setTimeout(() => this.restartApp(), 1500);
+      return;
+    }
+    $('ld-sub').innerHTML = 'Система временно не даёт игре видеочип — так бывает после сбоя графики.<br>'
+      + (android ? 'Нажмите «Перезапустить игру». Если не поможет — закройте игру полностью (смахните её из списка недавних приложений) и откройте снова: прогресс сохранён.'
+        : 'Перезагрузите страницу; если не поможет — перезапустите браузер.');
+  }
+
+  gpuName() {
+    try {
+      const gl = this.renderer.getContext();
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)).slice(0, 60);
+    } catch (e) { return '?'; }
+  }
+  // что происходило в момент сбоя — показываем мелко на экране загрузки (для скриншота разработчику)
+  lossInfo() {
+    const G = this.G, ac = G?.ac;
+    return {
+      v: VERSION, mode: this.mode, t: G ? Math.round(G.t) : null, alt: ac ? Math.round(ac.altFt) : null,
+      ph: ac?.to?.stage || ac?.phase || null, view: this.cockpit?.view, q: this.settings.quality, safe: !!this.safe,
+      compat: !!this.cockpit?.compat, pr: this.pr, white: this.lastWhite ?? null,
+    };
+  }
+  showDiag(err) {
+    const d = $('ld-diag');
+    if (d) d.textContent = this.diagText(err);
+  }
+  diagText(err) {
+    const s = this.settings, L = s.lastLoss;
+    const parts = [`версия ${VERSION}`];
+    if (this.gpu || s.gpu) parts.push('GPU: ' + (this.gpu || s.gpu));
+    if (s.gfxLost) parts.push(`сбоев графики: ${s.gfxLost}`);
+    if (L) parts.push(`последний: ${L.v} ${L.mode}${L.t != null ? ' t=' + L.t + 'с' : ''}${L.alt != null ? ' ' + L.alt + 'фт' : ''}${L.ph ? ' ' + L.ph : ''} ${L.view || ''} ${L.q}${L.safe ? ' безоп.' : ''}${L.compat ? ' совм.' : ''} px${L.pr}`);
+    if (err) parts.push(String(err).slice(0, 80));
+    return parts.join(' · ');
   }
 
   // проверяем несколько раз в первые полминуты: при запуске, в штабе, на полосе, в наборе
@@ -312,12 +428,16 @@ class App {
       const gl = this.renderer.getContext();
       if (gl.isContextLost()) { this.onGpuLost(); return; }
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-      const px = new Uint8Array(4);
+      // одна строка — одно чтение (каждое чтение останавливает видеочип до конца кадра)
+      const row = new Uint8Array(w * 4);
       let white = 0, n = 0;
-      for (let j = 1; j < 8; j++) for (let i = 1; i < 10; i++) {
-        gl.readPixels(Math.floor((i / 10) * w), Math.floor((j / 8) * h), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-        n++;
-        if (Math.min(px[0], px[1], px[2]) > 228) white++;
+      for (let j = 1; j < 8; j++) {
+        gl.readPixels(0, Math.floor((j / 8) * h), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+        for (let i = 1; i < 10; i++) {
+          const o = Math.floor((i / 10) * w) * 4;
+          n++;
+          if (Math.min(row[o], row[o + 1], row[o + 2]) > 228) white++;
+        }
       }
       this.lastWhite = white / n;
       if (white / n > 0.6 && !s.gfxAutoCompat) {
@@ -385,6 +505,8 @@ const app = new App();
 window.__app = app;
 app.boot().catch((e) => {
   console.error(e);
+  if (/webgl|context/i.test(String(e && e.message))) { app.gfxFail(e); return; }
   const l = document.getElementById('ld-sub');
   if (l) l.textContent = 'Ошибка запуска: ' + (e && e.message ? e.message : e);
+  app.showDiag?.(e && e.message);
 });

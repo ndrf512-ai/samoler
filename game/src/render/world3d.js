@@ -379,7 +379,8 @@ export class World3D {
     const r = makeRng(9);
     for (const s of weather.storms) {
       const group = new THREE.Group();
-      const n = 42;
+      // каждый клуб — полупрозрачный спрайт поверх всего, что за ним: в безопасном режиме их меньше
+      const n = this.lite ? 14 : 42;
       const mats = [];
       for (let i = 0; i < n; i++) {
         const m = new THREE.SpriteMaterial({ map: this.puff, color: 0xffffff, transparent: true, depthWrite: false, opacity: 0.95 });
@@ -388,7 +389,7 @@ export class World3D {
         const rad = s.r * (0.25 + 0.75 * (1 - hgt / s.top) * r()) * (hgt > s.top * 0.8 ? 1.6 : 1);
         const a = r() * Math.PI * 2;
         sp.position.set(Math.cos(a) * rad, hgt, Math.sin(a) * rad);
-        const sz = (6 + r() * 9) * (hgt > s.top * 0.8 ? 1.6 : 1);
+        const sz = (6 + r() * 9) * (hgt > s.top * 0.8 ? 1.6 : 1) * (this.lite ? 1.45 : 1);
         sp.scale.set(sz, sz * 0.8, 1);
         sp.userData.h = hgt / s.top;
         group.add(sp);
