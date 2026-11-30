@@ -190,8 +190,10 @@ export class Cockpit {
     const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.minFilter = THREE.LinearFilter;
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
-    mesh.position.copy(new THREE.Vector3(x, y, 0.032).applyEuler(panel.rot).add(panel.pos));
+    // экран — на 4 мм перед лицевой гранью рамки (раньше лежал точно в её плоскости, и на
+    // телефоне рамка и изображение мигали, перекрывая друг друга)
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 }));
+    mesh.position.copy(new THREE.Vector3(x, y, 0.036).applyEuler(panel.rot).add(panel.pos));
     mesh.rotation.copy(panel.rot);
     this.interior.add(mesh);
     this.B.add(new THREE.BoxGeometry(w + 0.028, h + 0.028, 0.016), this.bezelMat, new THREE.Matrix4().compose(new THREE.Vector3(x, y, 0.024).applyEuler(panel.rot).add(panel.pos), new THREE.Quaternion().setFromEuler(panel.rot), new THREE.Vector3(1, 1, 1)));
@@ -202,7 +204,7 @@ export class Cockpit {
   }
   legend(seed, w, h, words, rows, pos, rot, pxw = 256, pxh = 256) {
     const lp = legendPanel(seed, pxw, pxh, words, rows);
-    const m = new THREE.MeshStandardMaterial({ map: lp.map, emissiveMap: lp.em, emissive: 0xffffff, emissiveIntensity: 0.3, roughness: 0.75, metalness: 0.2 });
+    const m = new THREE.MeshStandardMaterial({ map: lp.map, emissiveMap: lp.em, emissive: 0xffffff, emissiveIntensity: 0.3, roughness: 0.75, metalness: 0.2, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
     this.legendMats.push(m);
     const p = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
     p.position.copy(pos); p.rotation.copy(rot);
@@ -236,7 +238,7 @@ export class Cockpit {
     const metalM = this.mat(0x70767c, 0.4, 0.75);
     this.bezelMat = this.mat(0x151719, 0.6, 0.35);
     this.frameM = frameM;
-    this.glassM = new THREE.MeshStandardMaterial({ color: 0x9fb8c0, roughness: 0.05, metalness: 0.8, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide, envMapIntensity: 0.5 });
+    this.glassM = new THREE.MeshStandardMaterial({ color: 0x9fb8c0, roughness: 0.05, metalness: 0.8, transparent: true, opacity: 0.14, depthWrite: false, side: THREE.DoubleSide, envMapIntensity: 0.5 });
     const fwin = { frame: frameM, glass: this.glassM, frameW: 0.05, frameD: 0.06 };
 
     // ================= кабина: три кресла друг за другом, каждое следующее выше =================
@@ -257,7 +259,11 @@ export class Cockpit {
         facet(B, shellDark, [V(X(W1), g.f + 0.4, g.z0), V(X(W1), g.s, g.z0), V(X(W1), g.s, g.z1), V(X(W1), g.f + 0.4, g.z1)], { inside: IN });
         // наклонный борт с окном: у каждого — свои окна с обеих сторон
         const zb0 = front ? -1.15 : g.z0, zt0 = front ? -0.62 : g.z0;
-        const hole = front ? { s0: 0.12, s1: 0.78, t0: 0.08, t1: 0.86, r: 0.06 } : { s0: 0.1, s1: 0.82, t0: 0.06, t1: 0.86, r: 0.07 };
+        // у пилота — широкое остекление; у разведчика и оператора — окно поменьше напротив
+        // головы (раньше оно занимало почти весь борт и выглядело дырой в стене)
+        const ez = SEATS[g.key].eye.z, es = (ez - g.z0) / (g.z1 - g.z0);
+        const hole = front ? { s0: 0.12, s1: 0.78, t0: 0.08, t1: 0.86, r: 0.06 }
+          : { s0: clamp(es - 0.2, 0.08, 0.6), s1: clamp(es + 0.21, 0.4, 0.9), t0: 0.14, t1: 0.68, r: 0.09 };
         facet(B, shellM, [V(X(W1), g.s, zb0), V(X(W1), g.s, g.z1), V(X(WC), g.c, g.z1), V(X(WC), g.c, zt0)], { inside: IN, holes: [hole], ...fwin });
       }
       if (front) {
@@ -314,7 +320,7 @@ export class Cockpit {
       B.box(0.9, 0.05, 0.12, consoleM, 0, p.pos.y + 0.24, p.pos.z - 0.12); // козырёк от бликов
     }
     // планка автопилота над доской пилота
-    const apM = new THREE.MeshBasicMaterial({ toneMapped: false });
+    const apM = new THREE.MeshBasicMaterial({ toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
     const apCv = document.createElement('canvas'); apCv.width = 480; apCv.height = 72;
     const apTex = new THREE.CanvasTexture(apCv); apTex.colorSpace = THREE.SRGBColorSpace;
     apM.map = apTex;
@@ -571,7 +577,8 @@ export class Cockpit {
     // ---------- свет: солнце через окна ----------
     const day = env.day, night = 1 - day;
     // внутри кабины рассеянного света мало: светлые места — только от окон
-    this.amb.intensity = 0.08 + day * 0.1 + (this.compat ? 0.35 : 0);
+    const bright = G.settings?.bright ?? 1;
+    this.amb.intensity = (0.12 + day * 0.13 + (this.compat ? 0.35 : 0)) * bright;
     this.hemi.intensity = (0.16 + day * 0.34) * (this.envOk ? 1 : 1.25) + env.flash * 2;
     this.hemi.color.copy(env.skyColor);
     // днём — солнце, ночью тот же источник — луна
@@ -596,7 +603,7 @@ export class Cockpit {
     // а заливающий свет соседних плафонов — тёплая добавка к нему же
     this.amb.intensity += (0.04 + night * 0.12) * lightsPower + night * flood * 0.3 * lightsPower;
     this.amb.color.setRGB(1, 1, 1).lerp(new THREE.Color(0xa8d8e0), night * 0.3 * lightsPower).lerp(this.floodCol, night * flood * 0.5 * lightsPower);
-    this.glassM.opacity = 0.05 + night * 0.08;
+    this.glassM.opacity = 0.13 + night * 0.07; // стекло видно: блик и лёгкий тон
     this.envT -= dt;
     if (this.envOk && (this.envT <= 0 || !this.scene.environment)) { this.envT = 20; this.updateEnv(env); }
     // ---------- тревога ----------
@@ -683,6 +690,11 @@ export class Cockpit {
   }
 
   render() {
+    // Ближняя плоскость 2 см при дальней 600 м оставляла телефону (16–24 бита глубины)
+    // миллиметры точности на дальних пультах — надписи и экраны мигали. Изнутри хватает
+    // 5 см … 200 м, снаружи — 0,5 … 900 м.
+    const near = this.view === 'out' ? 0.5 : 0.05, far = this.view === 'out' ? 900 : 200;
+    if (this.camera.near !== near || this.camera.far !== far) { this.camera.near = near; this.camera.far = far; this.camera.updateProjectionMatrix(); }
     if (this.compat && this.frameN % 10 === 0) this.syncCompat();
     // тени — через кадр на «среднем» качестве (флаг ставим прямо перед своим рендером)
     if (this.renderer.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = this.quality === 'high' || this.frameN % 2 === 0 || this.frameN < 3;

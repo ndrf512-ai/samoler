@@ -13,12 +13,12 @@ import { createGame } from './sim/game.js';
 import { DEG, clamp, FT2KM } from './core/util.js';
 
 const $ = (id) => document.getElementById(id);
-const VERSION = '1.3.4';
+const VERSION = '1.3.5';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class App {
   constructor() {
-    this.settings = Object.assign({ voice: true, radioVoice: false, volume: 0.7, quality: 'mid', mfd: 1, flood: 0.5, gfx: 'auto', gfxAutoCompat: false, gfxLost: 0 }, Store.loadSettings());
+    this.settings = Object.assign({ voice: true, radioVoice: false, volume: 0.7, quality: 'mid', mfd: 1, flood: 0.5, gfx: 'auto', gfxAutoCompat: false, gfxLost: 0, bright: 1, fps: window.AndroidBridge ? 30 : 60 }, Store.loadSettings());
     // графика уже падала на этом телефоне — сразу безопасный режим
     this.safe = this.settings.gfx !== 'full' && this.settings.gfxLost > 0;
     if (this.safe) { this.settings.gfxAutoCompat = true; if (this.settings.gfxLost > 1) this.settings.quality = 'low'; }
@@ -81,7 +81,16 @@ class App {
     this.screens.title();
     this.mode = 'title';
     this.last = performance.now();
-    const loop = (t) => { this.frame(t); requestAnimationFrame(loop); };
+    // 30 кадров в секунду на телефоне — вдвое меньше работы видеочипу: картинка и
+    // интерфейс не мигают от перегрузки, телефон меньше греется
+    this.lastDraw = 0;
+    const loop = (t) => {
+      requestAnimationFrame(loop);
+      const fps = this.settings.fps || 60;
+      if (fps < 60 && t - this.lastDraw < 1000 / fps - 4) return;
+      this.lastDraw = t;
+      this.frame(t);
+    };
     requestAnimationFrame(loop);
     // Android
     window.onAndroidBack = () => this.back();
@@ -104,7 +113,9 @@ class App {
     const compat = s.gfx === 'compat' || (s.gfx === 'auto' && s.gfxAutoCompat);
     this.cockpit?.setCompat(compat);
     this.w3d?.setCompat(compat);
-    if (this.renderer) this.renderer.toneMappingExposure = compat ? 0.9 : 1.0;
+    // экспозиция: чуть светлее прежнего, плюс выбор игрока «Яркость картинки»
+    if (this.renderer) this.renderer.toneMappingExposure = (compat ? 1.0 : 1.12) * (s.bright || 1);
+    if (this.w3d) this.w3d.u.bright.value = s.bright || 1; // небо, земля и облака — свои шейдеры, без экспозиции
   }
 
   resize() {

@@ -112,7 +112,7 @@ varying vec3 vDir;
 void main(){ vDir = normalize(position); vec4 p = modelViewMatrix * vec4(position,1.0); gl_Position = projectionMatrix * p; gl_Position.z = gl_Position.w * 0.99999; }`;
 const SKY_FS = `
 precision highp float;
-uniform vec3 sunDir; uniform vec3 moonDir; uniform float night; uniform float alt; uniform float flash; uniform float time; uniform float overcast; uniform float moonPhase;
+uniform vec3 sunDir; uniform vec3 moonDir; uniform float night; uniform float alt; uniform float flash; uniform float time; uniform float overcast; uniform float moonPhase; uniform float bright;
 varying vec3 vDir;
 float hash(vec3 p){ p = fract(p*0.3183099+.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
 void main(){
@@ -161,12 +161,12 @@ void main(){
   // ниже горизонта — дымка
   col = mix(col, mix(nC, hor * 0.85, day) + twC * twi * 0.3, 1.0 - smoothstep(-0.12, 0.02, h));
   col += vec3(0.55,0.6,0.9) * flash;
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(col * bright, 1.0);
 }`;
 
 const TERR_FS = `
 precision highp float;
-uniform sampler2D map; uniform vec3 sunDir; uniform float night; uniform vec3 fogA; uniform vec3 fogB; uniform vec3 camPos; uniform float fogK; uniform float flash; uniform vec3 sunCol;
+uniform sampler2D map; uniform vec3 sunDir; uniform float night; uniform vec3 fogA; uniform vec3 fogB; uniform vec3 camPos; uniform float fogK; uniform float flash; uniform vec3 sunCol; uniform float bright;
 varying vec2 vUv; varying vec3 vW;
 float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
 float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h2(i),h2(i+vec2(1,0)),f.x), mix(h2(i+vec2(0,1)),h2(i+vec2(1,1)),f.x), f.y); }
@@ -184,7 +184,7 @@ void main(){
   float sside = pow(max(0.0, dot(normalize(vec3(vd.x,0.0,vd.z)+vec3(0.0001)), normalize(vec3(sunDir.x,0.0,sunDir.z)+vec3(0.0001)))*0.5+0.5), 3.0);
   vec3 fogC = mix(fogB, fogA, sside);
   float f = 1.0 - exp(-dist * fogK);
-  gl_FragColor = vec4(mix(c, fogC, clamp(f,0.0,1.0)), 1.0);
+  gl_FragColor = vec4(mix(c, fogC, clamp(f,0.0,1.0)) * bright, 1.0);
 }`;
 const TERR_VS = `
 varying vec2 vUv; varying vec3 vW;
@@ -192,7 +192,7 @@ void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl
 
 const CLOUD_FS = `
 precision highp float;
-uniform float time; uniform float coverage; uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 fogA; uniform vec3 fogB; uniform vec3 camPos; uniform float fogK; uniform float night; uniform float flash; uniform float shadowSide;
+uniform float time; uniform float coverage; uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 fogA; uniform vec3 fogB; uniform vec3 camPos; uniform float fogK; uniform float night; uniform float flash; uniform float shadowSide; uniform float bright;
 varying vec3 vW;
 float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
 float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h2(i),h2(i+vec2(1,0)),f.x), mix(h2(i+vec2(0,1)),h2(i+vec2(1,1)),f.x), f.y); }
@@ -213,7 +213,7 @@ void main(){
   float sside = pow(max(0.0, dot(normalize(vec3(vd.x,0.0,vd.z)+vec3(0.0001)), normalize(vec3(sunDir.x,0.0,sunDir.z)+vec3(0.0001)))*0.5+0.5), 3.0);
   vec3 fogC = mix(fogB, fogA, sside);
   float f = 1.0 - exp(-dist * fogK * 0.9);
-  gl_FragColor = vec4(mix(c, fogC, clamp(f,0.0,1.0)), dens * 0.88 * (1.0 - f*0.3));
+  gl_FragColor = vec4(mix(c, fogC, clamp(f,0.0,1.0)) * bright, dens * 0.88 * (1.0 - f*0.3));
 }`;
 const CLOUD_VS = `
 varying vec3 vW;
@@ -315,7 +315,7 @@ export class World3D {
       sunDir: { value: new THREE.Vector3(0, 1, 0) }, moonDir: { value: new THREE.Vector3(0, 1, 0) },
       night: { value: 0 }, alt: { value: 0.5 }, flash: { value: 0 }, time: { value: 0 }, overcast: { value: 0 }, moonPhase: { value: 1 },
       fogA: { value: new THREE.Color() }, fogB: { value: new THREE.Color() }, camPos: { value: new THREE.Vector3() }, fogK: { value: 0.004 },
-      sunCol: { value: new THREE.Color(1, 1, 1) }, coverage: { value: 0.5 }, shadowSide: { value: 0 },
+      sunCol: { value: new THREE.Color(1, 1, 1) }, coverage: { value: 0.5 }, shadowSide: { value: 0 }, bright: { value: 1 },
     };
     // небо
     const sky = new THREE.Mesh(new THREE.SphereGeometry(2000, 48, 24), new THREE.ShaderMaterial({ vertexShader: SKY_VS, fragmentShader: SKY_FS, uniforms: this.u, side: THREE.BackSide, depthWrite: false }));
